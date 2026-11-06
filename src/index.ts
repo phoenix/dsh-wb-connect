@@ -1037,8 +1037,8 @@ export function apply(ctx: Context, config: Config): void {
        *
        * Identity cannot come from the descriptors themselves: `describe()`
        * hands out *serialized* forms (`volatileForm(schema).toJSON()`), never
-       * the live Config object, and its rows carry no fiber — so
-       * `desc.schema === Config` and fiber comparisons are always false
+       * the live Config object, and the descriptors it returns carry no fiber
+       * — so `desc.schema === Config` and fiber comparisons are always false
        * against the real service. The loader instead keys entries by id and
        * attaches them to the fibers it runs (`ctx.fiber.entry.options.id`, unlike the tree-qualified `entry.id`), which is
        * what {@link resolveModernSettingsEntryId} reads; the package-name

@@ -1,6 +1,6 @@
 /**
  * Confirm the pi-ai copy this plugin actually loaded is the generation the DSH
- * 0.2.1-rc.1 host was built against.
+ * 0.2.2-rc.1 host was built against.
  *
  * #92's failure mode: a pnpm profile with `nodeLinker: hoisted` and
  * `autoInstallPeers: false` installs no peer for us, so a co-installed

@@ -70,11 +70,11 @@ describe('peer manifest declares the supported DSH line', () => {
    * exactly the cores this release was smoke-tested on.
    *
    * Policy reversal (this change, owner decision): DSH publishes RCs of the
-   * same line frequently, so the plugin now supports the whole 0.2.1 line —
+   * same line frequently, so the plugin now supports the whole 0.2.2 line —
    * every prerelease and the release — instead of one smoke-tested core.
    * #69's lesson is not dropped, it moved to the upper bound: the range must
-   * close the line (`<=0.2.1`, never a bare `<0.2.2`, because the gate
-   * matches with includePrerelease and would admit 0.2.2-rc.x). The full
+   * close the line (`<=0.2.2`, never a bare `<0.2.3`, because the gate
+   * matches with includePrerelease and would admit 0.2.3-rc.x). The full
    * gate matrix lives in dsh-version-compat.spec.ts. Desktop acceptance
    * testing still applies to every version the line admits.
    *
@@ -97,12 +97,12 @@ describe('peer manifest declares the supported DSH line', () => {
     '@deepseek-ai/dsh-settings',
   ] as const
 
-  it('each DSH service peer declares the 0.2.1 line range', () => {
+  it('each DSH service peer declares the 0.2.2 line range', () => {
     const pkg = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     ) as { peerDependencies: Record<string, string> }
     for (const name of DSH_SERVICE_PEERS) {
-      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('>=0.2.1-0 <=0.2.1')
+      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('>=0.2.2-0 <=0.2.2')
     }
   })
 
@@ -112,7 +112,7 @@ describe('peer manifest declares the supported DSH line', () => {
     const pkg = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     ) as { peerDependencies: Record<string, string>, devDependencies: Record<string, string> }
-    expect(pkg.devDependencies['@deepseek-ai/dsh-atomic-write']).toBe('>=0.2.1-0 <=0.2.1')
+    expect(pkg.devDependencies['@deepseek-ai/dsh-atomic-write']).toBe('>=0.2.2-0 <=0.2.2')
     expect(pkg.peerDependencies['@deepseek-ai/dsh-atomic-write']).toBeUndefined()
   })
 

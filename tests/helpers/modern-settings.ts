@@ -4,7 +4,7 @@
  * The real service derives its sections from the running composition's own
  * Loader entries, which a unit spec cannot assemble. This double keeps the
  * parts the plugin actually depends on, in the shapes the real service
- * produces (`@deepseek-ai/dsh-settings@0.2.1-rc.2`, `SettingsForms`):
+ * produces (`@deepseek-ai/dsh-settings@0.2.2-rc.1`, `SettingsForms`):
  *
  *   - `describe()` returns one descriptor per entry **that has at least one
  *     `.volatile()` field** — the real `volatileForm()` projection drops
@@ -25,7 +25,7 @@
  *
  * `volatileForm` / `plainFormSchema` / `projectForm` / `isVolatilePath` below
  * are verbatim ports of the real service's private projections (dsh-settings
- * 0.2.1-rc.2, `lib/index.js`), so the gating behaviour under test is the
+ * 0.2.2-rc.1, `lib/index.js`), so the gating behaviour under test is the
  * shipped one, not an approximation of it.
  *
  * Two knobs exist because the reviewer's cases are about *not* trusting a

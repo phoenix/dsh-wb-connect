@@ -1162,7 +1162,11 @@ describe('WorkBuddy Host settings integration', () => {
         saved = next
         writes += 1
         // Model the editor applying resolved Config after a successful save.
-        Object.assign(pluginFiber!.config, resolveConfig({ name: 'fixture', callback() {}, Config: WorkBuddy.Config } as never, saved))
+        // 0.2.2's SettingsForms projects `fiber.effectiveConfig` (the resolved
+        // object the plugin was activated with) instead of the raw `fiber.config`
+        // it read through 0.2.1, so the fixture has to publish the resolved
+        // values on that object — that is what a real volatile update does.
+        Object.assign((pluginFiber as unknown as { effectiveConfig: Record<string, unknown> }).effectiveConfig, resolveConfig({ name: 'fixture', callback() {}, Config: WorkBuddy.Config } as never, saved))
       },
     }
 

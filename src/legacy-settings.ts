@@ -115,11 +115,11 @@ export interface ModernSettingsNsRow {
 /**
  * Resolve this plugin's own profile entry id from SettingsForms descriptors.
  *
- * The real `describe()` (dsh-settings 0.2.1-rc.2, `SettingsForms.describe`)
+ * The real `describe()` (dsh-settings 0.2.2-rc.1, `SettingsForms.describe`)
  * hands out *serialized* form schemas (`volatileForm(schema).toJSON()`) and
- * no fiber reference, so neither a `desc.schema === Config` identity check
- * nor a fiber comparison can ever succeed — identity has to come from the
- * entry id the loader attached to this plugin's own fiber
+ * no schema identity of its own to compare against, so a
+ * `desc.schema === Config` check can never succeed — identity has to come
+ * from the entry id the loader attached to this plugin's own fiber
  * (`ctx.fiber.entry.options.id`; the tree-qualified `entry.id` includes
  * parent prefixes that SettingsForms does not use). The package-name literal is the only fallback, for hosts where the
  * plugin was loaded programmatically and carries no entry: entry ids are
