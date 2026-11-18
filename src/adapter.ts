@@ -9,8 +9,8 @@
 import { createProvider } from '@earendil-works/pi-ai'
 import type { Api, AuthContext, CredentialStore, Model, ModelThinkingLevel, Provider, ThinkingLevelMap } from '@earendil-works/pi-ai'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
-import { resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
-import type { LlmModelInfo, LlmResolvedModelInfo, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import type { LlmModelInfo, LlmResolvedModelInfo, PreparedAdapterCall, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { PiAiAdapterOptions, ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -466,6 +466,47 @@ class WorkBuddyPiAiAdapter extends PiAiAdapter {
     const resolved = await super.resolveModel(provider, model, signal)
     const info = this.infoFor(model)
     if (info === undefined) return resolved
-    return { ...resolved, name: withCatalogDisplay(resolved.name, info) }
+    return this.withDefaultEffort({ ...resolved, name: withCatalogDisplay(resolved.name, info) })
+  }
+
+  override async prepareCall(
+    provider: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<PreparedAdapterCall> {
+    const call = await super.prepareCall(provider, model, signal)
+    return { ...call, model: this.withDefaultEffort(call.model) }
+  }
+
+  /**
+   * Write the catalog's declared default level into the model metadata.
+   *
+   * WHY THIS EXISTS AT ALL: `dsh-llm-pi-ai` derives `reasoning.defaultEffort`
+   * from the **profile's** configured effort only — `reasoningInfo()` never
+   * consults the descriptor's `thinkingLevelMap`. One profile serves this whole
+   * route, so every model came back with a tier list and no default, the picker
+   * fell back to its literal "Default" caption, and a session that never chose
+   * a level sent no `reasoning_effort` even when the upstream row declares one.
+   * The catalog already holds that declaration, which is exactly what
+   * `toPiModel` sized the tier list from.
+   *
+   * WHY BOTH `resolveModel` AND `prepareCall`: the picker reads the first, but a
+   * step dispatches the second, and the kernel materializes the default from
+   * whichever model metadata the call carried. Advertising only one would leave
+   * the two disagreeing.
+   *
+   * WHY THE TIER GUARD: a level outside `efforts` makes the kernel reject the
+   * request outright with `INVALID_MODEL_REASONING` — far worse than the picker
+   * saying "Default". An upstream row declaring a default it does not offer
+   * must therefore degrade to silence, never to a contradiction.
+   */
+  private withDefaultEffort(info: LlmResolvedModelInfo): LlmResolvedModelInfo {
+    const reasoning = info.reasoning
+    if (reasoning === undefined) return info
+    const declared = this.infoFor(info.id)?.reasoning?.defaultEffort
+    if (declared === undefined) return info
+    if (!reasoning.efforts.some(level => level.id === declared)) return info
+    if (reasoning.defaultEffort === declared) return info
+    return { ...info, reasoning: { ...reasoning, defaultEffort: ReasoningEffortId(declared) } }
   }
 }
