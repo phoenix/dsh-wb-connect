@@ -337,9 +337,15 @@ interface WorkBuddyModelBilling {
 }
 /** One billing package and its remaining credit. */
 interface WorkBuddyCreditAccount {
+  /** Stable upstream package id; distinguishes same-named packages. */
+  resourceId?: string;
   packageName: string;
   remain: number;
   size: number;
+  /** Actual cycle start, from the same fields the desktop client displays. */
+  startTimeMs?: number;
+  /** One-calendar-month estimate used only when the upstream start is absent. */
+  estimatedStartTimeMs?: number;
   unlimited?: true;
   /**
    * When the package's own cycle ends, in epoch milliseconds.

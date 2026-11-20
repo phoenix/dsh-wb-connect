@@ -128,9 +128,12 @@ export interface WorkBuddyWebCatalog {
 
 /** One billing package and its remaining credit. */
 export interface WorkBuddyWebCreditAccount {
+  resourceId?: string
   packageName: string
   remain: number
   size: number
+  startTimeMs?: number
+  estimatedStartTimeMs?: number
   unlimited?: true
   /** When the package lapses, in epoch milliseconds; absent when unknown. */
   endTimeMs?: number
@@ -162,6 +165,23 @@ export interface WorkBuddyWebCreditExpiry {
   within7d: WorkBuddyWebExpiringCredits
 }
 
+/** The last successful balance read for one local day. */
+export interface WorkBuddyWebCreditPoint {
+  at: number
+  remain: number
+}
+
+/** Current-cycle daily observations for one package. */
+export interface WorkBuddyWebCreditHistory {
+  key: string
+  packageName: string
+  size: number
+  startTimeMs: number
+  endTimeMs: number
+  estimated: boolean
+  points: readonly WorkBuddyWebCreditPoint[]
+}
+
 /** Aggregated credit answer rendered by the plugin card. */
 export interface WorkBuddyWebCredits {
   total: number
@@ -170,6 +190,8 @@ export interface WorkBuddyWebCredits {
   cycleResetTime?: string
   /** Credit lapsing soon, for the card's warning banner. */
   expiry?: WorkBuddyWebCreditExpiry
+  /** Current-cycle daily observations, one point per package and local day. */
+  history?: readonly WorkBuddyWebCreditHistory[]
 }
 
 /** Billing convenience facts for one model, rendered as card badges. */

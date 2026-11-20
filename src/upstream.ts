@@ -104,9 +104,15 @@ export interface WorkBuddyModelBilling {
 
 /** One billing package and its remaining credit. */
 export interface WorkBuddyCreditAccount {
+  /** Stable upstream package id; distinguishes same-named packages. */
+  resourceId?: string
   packageName: string
   remain: number
   size: number
+  /** Actual cycle start, from the same fields the desktop client displays. */
+  startTimeMs?: number
+  /** One-calendar-month estimate used only when the upstream start is absent. */
+  estimatedStartTimeMs?: number
   unlimited?: true
   /**
    * When the package's own cycle ends, in epoch milliseconds.
@@ -859,6 +865,17 @@ function parseCycleEndTime(value: unknown): number | undefined {
   return parsed
 }
 
+/** Previous local calendar month, clamped to its last day when necessary. */
+export function previousCalendarMonth(timeMs: number): number | undefined {
+  const end = new Date(timeMs)
+  if (!Number.isFinite(end.getTime())) return undefined
+  const day = end.getDate()
+  end.setDate(1)
+  end.setMonth(end.getMonth() - 1)
+  end.setDate(Math.min(day, new Date(end.getFullYear(), end.getMonth() + 1, 0).getDate()))
+  return end.getTime()
+}
+
 /** Empty bucket, used whenever no account qualifies. */
 const NO_EXPIRING_CREDIT: WorkBuddyExpiringCredits = { total: 0, packages: 0 }
 
@@ -1219,8 +1236,13 @@ export class WorkBuddyUpstreamClient {
       if (remain < 0) remain = 0
       total += remain
       const endTimeMs = parseCycleEndTime(account['CycleEndTime'])
+      const startTimeMs = parseCycleEndTime(account['DeductionStartTime']) ?? parseCycleEndTime(account['CycleStartTime'])
+      const estimatedStartTimeMs = startTimeMs === undefined && endTimeMs !== undefined ? previousCalendarMonth(endTimeMs) : undefined
       accounts.push({
+        ...typeof account['ResourceId'] === 'string' && account['ResourceId'] !== '' ? { resourceId: account['ResourceId'] } : {},
         packageName: typeof account['PackageName'] === 'string' ? account['PackageName'] : '(unnamed)',
+        ...startTimeMs === undefined ? {} : { startTimeMs },
+        ...estimatedStartTimeMs === undefined ? {} : { estimatedStartTimeMs },
         remain,
         size: size > 0 ? size : numberField('CapacitySize'),
         ...endTimeMs === undefined ? {} : { endTimeMs },
@@ -1303,9 +1325,18 @@ export class WorkBuddyUpstreamClient {
     }
     let remain = limit - used
     if (remain < 0) remain = 0
+    // Enterprise quota resets monthly (confirmed by the account owner). The
+    // endpoint reports only the next reset, so its cycle start is the same
+    // one-calendar-month estimate as personal packages without a start field.
+    const endTimeMs = resetTime === undefined ? undefined : parseCycleEndTime(resetTime)
+    const estimatedStartTimeMs = endTimeMs === undefined ? undefined : previousCalendarMonth(endTimeMs)
     return {
       total: remain,
-      accounts: [{ packageName: enterprisePackageName, remain, size: limit }],
+      accounts: [{
+        packageName: enterprisePackageName, remain, size: limit,
+        ...endTimeMs === undefined ? {} : { endTimeMs },
+        ...estimatedStartTimeMs === undefined ? {} : { estimatedStartTimeMs },
+      }],
       ...resetTime === undefined ? {} : { cycleResetTime: resetTime },
     }
   }

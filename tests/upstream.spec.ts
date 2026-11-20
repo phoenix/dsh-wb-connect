@@ -286,6 +286,25 @@ describe('WorkBuddyUpstreamClient.fetchCredits', () => {
       expect(Math.abs((end ?? 0) - (Date.now() + 2 * DAY))).toBeLessThan(2000)
     })
 
+    it('reads the package cycle start with the desktop client field precedence', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => fakeResponse(billingEnvelope([
+        { ResourceId: 'a', PackageName: 'pkg', CycleCapacitySize: 100, CycleCapacityRemain: 40,
+          CycleStartTime: '2026-10-01 00:00:00', DeductionStartTime: '2026-11-01 00:00:00',
+          CycleEndTime: '2026-12-01 00:00:00' },
+        { ResourceId: 'b', PackageName: 'fallback', CycleCapacitySize: 100, CycleCapacityRemain: 40,
+          CycleStartTime: '2026-11-01 00:00:00', CycleEndTime: '2026-12-01 00:00:00' },
+        { ResourceId: 'c', PackageName: 'unknown', CycleCapacitySize: 100, CycleCapacityRemain: 40,
+          CycleStartTime: 'not-a-time', CycleEndTime: '2026-12-01 00:00:00' },
+      ]))))
+
+      const credits = await new WorkBuddyUpstreamClient().fetchCredits(CREDENTIAL)
+      expect(credits.accounts.map(account => [account.resourceId, account.startTimeMs, account.estimatedStartTimeMs])).toEqual([
+        ['a', new Date(2026, 10, 1).getTime(), undefined],
+        ['b', new Date(2026, 10, 1).getTime(), undefined],
+        ['c', undefined, new Date(2026, 10, 1).getTime()],
+      ])
+    })
+
     it('omits endTimeMs for an absent or malformed stamp', async () => {
       vi.stubGlobal('fetch', vi.fn(async () => fakeResponse(billingEnvelope([
         { PackageName: 'no-field', CycleCapacitySize: 10, CycleCapacityRemain: 5 },
@@ -490,6 +509,21 @@ describe('WorkBuddyUpstreamClient.fetchCredits (CN enterprise)', () => {
 
     expect(credits.total).toBe(0)
     expect(credits.accounts).toEqual([{ packageName: 'enterprise', remain: 0, size: 500 }])
+  })
+
+  it('uses the monthly enterprise reset as cycle end and estimates its start one month back', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fakeResponse(enterpriseEnvelope({
+      limitNum: 20000, credit: 8718.04, cycleResetTime: '2026-11-21 00:00:00',
+    }))))
+
+    const credits = await new WorkBuddyUpstreamClient().fetchCredits(ENTERPRISE)
+
+    expect(credits.accounts[0]).toMatchObject({
+      packageName: 'enterprise', size: 20000, remain: 11281.96,
+      endTimeMs: new Date(2026, 10, 21).getTime(),
+      estimatedStartTimeMs: new Date(2026, 9, 21).getTime(),
+    })
+    expect(credits.accounts[0]?.startTimeMs).toBeUndefined()
   })
 
   it('parses cycleResetTime when present in the response', async () => {

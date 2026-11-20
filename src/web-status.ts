@@ -15,7 +15,7 @@ import { normalizeCredits } from './upstream.ts'
 import type { WorkBuddyModelInfo } from './catalog.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { WORKBUDDY_STATUS_PATH } from './status-paths.ts'
-import type { WorkBuddyWebCatalog, WorkBuddyWebModelBadge, WorkBuddyWebProbeSection, WorkBuddyWebStatus, WorkBuddyWebVisibilitySection } from './status-paths.ts'
+import type { WorkBuddyWebCatalog, WorkBuddyWebCredits, WorkBuddyWebModelBadge, WorkBuddyWebProbeSection, WorkBuddyWebStatus, WorkBuddyWebVisibilitySection } from './status-paths.ts'
 
 export { WORKBUDDY_STATUS_PATH } from './status-paths.ts'
 export type { WorkBuddyWebStatus } from './status-paths.ts'
@@ -24,6 +24,12 @@ export type { WorkBuddyWebStatus } from './status-paths.ts'
 export interface WorkBuddyStatusRouteOptions {
   store: WorkBuddyCredentialStore
   client: Pick<WorkBuddyUpstreamClient, 'fetchCredits'>
+  /** Current-cycle daily observations; optional in tests and headless profiles. */
+  history?: {
+    record: (account: string, credits: WorkBuddyWebCredits, now: number) => void
+    points: (account: string) => NonNullable<WorkBuddyWebCredits['history']>
+  }
+  account?: () => string | undefined
   /** Resolve the current model catalog for free/badge display. */
   models: () => readonly WorkBuddyModelInfo[]
   /**
@@ -208,6 +214,11 @@ export async function workBuddyWebStatus(
       // `unlimited` and `cycleResetTime` ride along as-is: the card must see
       // "no cap" as its own state, and the fetch only sets them when the
       // upstream actually reported them.
+      const account = deps.account?.()
+      if (account !== undefined && deps.history !== undefined) {
+        deps.history.record(account, credits, Date.now())
+        return { ...probed, credits: { ...credits, history: deps.history.points(account) } }
+      }
       return { ...probed, credits }
     }
   } catch (error: unknown) {

@@ -24,6 +24,7 @@ import { atRestKeyProviderFor, WorkBuddyAtRestKeyProvider } from './desktop-cred
 import { FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, WorkBuddyCatalog } from './catalog.ts'
 import { workbuddyCatalogPath, WorkBuddyCatalogStore } from './catalog-store.ts'
 import { WorkBuddyVisibilityStore, workbuddyVisibilityPath } from './visibility-store.ts'
+import { WorkBuddyCreditHistoryStore, workbuddyCreditHistoryPath } from './credit-history.ts'
 import { createWorkBuddyAdapter } from './adapter.ts'
 import { createWorkBuddyShim } from './shim.ts'
 import { WorkBuddyProbeService } from './probe-service.ts'
@@ -350,6 +351,8 @@ interface VariantRuntime {
    * another, and switching accounts switches the whole list in one read.
    */
   visibilityStore: WorkBuddyVisibilityStore
+  /** Real current-cycle daily balances for the composer burnup chart. */
+  creditHistory: WorkBuddyCreditHistoryStore
   /**
    * The visibility account key currently in effect (`uid:enterpriseId`), or
    * undefined when signed out or the credential carries no uid. Read per call,
@@ -473,6 +476,9 @@ function createVariantRuntime(
   const visibilityStore = new WorkBuddyVisibilityStore(
     workbuddyVisibilityPath(variant.visibilityFilename),
   )
+  const creditHistory = new WorkBuddyCreditHistoryStore({
+    path: workbuddyCreditHistoryPath(variant.id === CN_VARIANT.id ? undefined : '.workbuddy-ai-credit-history.json'),
+  })
   const probeService = new WorkBuddyProbeService({
     store: probeStore,
     catalog,
@@ -497,6 +503,7 @@ function createVariantRuntime(
     probeService,
     savedCatalogs,
     visibilityStore,
+    creditHistory,
     account: () => accountOf(variant.id),
     fallback,
     catalogSource: 'fallback',
@@ -824,6 +831,8 @@ export function apply(ctx: Context, config: Config): void {
         path: runtime.variant.statusPath,
         store: runtime.store,
         client: runtime.client,
+        history: runtime.creditHistory,
+        account: runtime.account,
         models: () => runtime.catalog.current(),
         catalog: () => catalogSection(runtime),
         probe: () => probeSection(runtime, current().probeConsent === true),

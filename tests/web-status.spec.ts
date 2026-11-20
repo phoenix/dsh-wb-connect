@@ -125,6 +125,26 @@ describe('context capacity reporting', () => {
   })
 })
 
+describe('credit history', () => {
+  it('records a successful billing read for the current account and returns its daily points', async () => {
+    const observations: { account: string, total: number }[] = []
+    const history = [{
+      key: 'resource-a', packageName: 'Pro', size: 1000, startTimeMs: 1, endTimeMs: 2,
+      estimated: false, points: [{ at: 1, remain: 800 }],
+    }]
+    const port = await startStatusServer({
+      account: () => 'uid-1:',
+      history: {
+        record: (account, credits) => { observations.push({ account, total: credits.total }) },
+        points: () => history,
+      },
+    })
+    const response = await requestOnce({ port, method: 'GET', headers: { host: '127.0.0.1' } })
+    expect(observations).toEqual([{ account: 'uid-1:', total: 0 }])
+    expect(JSON.parse(response.body)).toMatchObject({ credits: { history } })
+  })
+})
+
 describe('web status route gate', () => {
   it('serves a same-origin GET without an Origin header', async () => {
     const port = await startStatusServer()

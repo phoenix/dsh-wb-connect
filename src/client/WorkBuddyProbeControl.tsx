@@ -38,6 +38,7 @@ import type { CSSProperties } from 'react'
 import type { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { CARD_VARIANTS, type WorkBuddyCardVariant, type WorkBuddyPluginCardInjected } from './WorkBuddyPluginCard.tsx'
 import { isWorkBuddyWebStatus } from './status-document.ts'
+import { WorkBuddyCreditBurnup } from './WorkBuddyCreditBurnup.tsx'
 import type { WorkBuddyWebProbeModel, WorkBuddyWebStatus } from '../status-paths.ts'
 
 /** Injected props; `directory` resolves the session's current model selection. */
@@ -106,6 +107,10 @@ const creditStyle: CSSProperties = {
   color: 'var(--dsw-alias-label-tertiary)',
   whiteSpace: 'nowrap',
   padding: '0 4px 0 0',
+  border: 0,
+  background: 'transparent',
+  font: 'inherit',
+  cursor: 'pointer',
 }
 
 /**
@@ -365,6 +370,8 @@ function ModelProbe({ model, card, label, t }: {
   const [creditFailed, setCreditFailed] = useState(false)
   /** Whether a manual credit refresh is in flight, for the ↻'s busy state. */
   const [refreshing, setRefreshing] = useState(false)
+  const [burnupOpen, setBurnupOpen] = useState(false)
+  const closeBurnup = useCallback(() => { setBurnupOpen(false) }, [])
   const inFlight = useRef(false)
   const refreshingRef = useRef(false)
   const mounted = useRef(false)
@@ -458,7 +465,7 @@ function ModelProbe({ model, card, label, t }: {
   }, [result])
 
   // A selection change must not strand an open bubble.
-  useEffect(() => { setConfirming(false); setNote(undefined) }, [model])
+  useEffect(() => { setConfirming(false); setNote(undefined); setBurnupOpen(false) }, [model])
 
   const detect = async (): Promise<void> => {
     if (key === undefined || inFlight.current || probe?.running === true) return
@@ -507,6 +514,7 @@ function ModelProbe({ model, card, label, t }: {
   // posing as fresh); the ↻ stays as the retry and is the seat's one re-read
   // affordance whatever the document says, which is also how the control
   // recovers from an unreadable first read.
+  const credits = creditFailed || status?.status !== 'signed-in' || status.creditsError !== undefined ? undefined : status.credits
   const credit = creditFailed ? undefined : creditBadge(status, card, t)
 
   const text = tooltipText(t, model, { busy, result, failed })
@@ -537,7 +545,14 @@ function ModelProbe({ model, card, label, t }: {
         </svg>
       </button>
 
-      {credit === undefined ? null : <span style={creditStyle}>{credit}</span>}
+      {credit === undefined ? null : <span
+        role="button" tabIndex={0} style={creditStyle} title={t('composerCreditBurnup')} aria-label={t('composerCreditBurnup')}
+        aria-haspopup="dialog" onPointerDown={event => event.stopPropagation()}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setBurnupOpen(open => !open) } }}
+        onClick={() => { setBurnupOpen(open => !open); setConfirming(false); setNote(undefined); setTooltipVisible(false) }}
+      >{credit}</span>}
+
+      {burnupOpen && credits !== undefined && <WorkBuddyCreditBurnup credits={credits} t={t} onClose={closeBurnup} />}
 
       {visible && (
         <button
