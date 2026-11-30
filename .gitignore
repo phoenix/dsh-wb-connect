@@ -6,3 +6,6 @@ coverage/
 .zcode/
 # Written by the memory orchestrator: project-scoped long-term memory.
 .dsh/memory/
+# Local scratch from the WorkBuddy CLI agent: its own prompt and memory dumps,
+# machine-specific and not part of this plugin.
+.workbuddy/
