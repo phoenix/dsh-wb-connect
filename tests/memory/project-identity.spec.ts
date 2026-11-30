@@ -13,6 +13,19 @@ import { isGitIgnored, resolveProjectRoot } from '../../src/memory/project-ident
 
 const CLEANUP: string[] = []
 
+/**
+ * Per-test budget for this file.
+ *
+ * Every case here shells out to real `git` several times (`init`, `config`,
+ * `add`, `commit`, `worktree add`), and the whole suite runs its files in
+ * parallel. Vitest's 5000ms default is what a *quiet* machine needs — under a
+ * full parallel run the same cases measured 5.9s and 6.2s and failed on
+ * latency alone, while passing consistently when this file ran alone. The
+ * budget is raised here rather than globally so a genuine slowdown elsewhere
+ * still trips the project default instead of hiding behind a looser one.
+ */
+const GIT_CASE_TIMEOUT_MS = 30_000
+
 afterEach(() => {
   for (const path of CLEANUP.splice(0)) rmSync(path, { recursive: true, force: true })
 })
@@ -44,27 +57,27 @@ describe('project root resolution', () => {
     const nested = join(root, 'src', 'deep')
     mkdirSync(nested, { recursive: true })
     expect(resolveProjectRoot(nested)).toBe(root)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 
   it('returns the same root for a linked worktree as for the main checkout', () => {
     const root = repo()
     const worktree = join(scratch(), 'wt')
     git(root, 'worktree', 'add', worktree, '-b', 'side')
     expect(resolveProjectRoot(worktree)).toBe(root)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 
   it('falls back to the normalized directory outside git', () => {
     const dir = scratch()
     expect(resolveProjectRoot(dir)).toBe(dir)
     expect(resolveProjectRoot(join(dir, '.'))).toBe(dir)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 
   it('does not treat the ".dsh" directory as its own project root', () => {
     const root = repo()
     const memoryDir = join(root, '.dsh', 'memory')
     mkdirSync(memoryDir, { recursive: true })
     expect(resolveProjectRoot(memoryDir)).toBe(root)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 })
 
 describe('git ignore detection', () => {
@@ -72,23 +85,23 @@ describe('git ignore detection', () => {
     const root = repo()
     mkdirSync(join(root, '.dsh', 'memory'), { recursive: true })
     expect(isGitIgnored(join(root, '.dsh', 'memory', 'MEMORY.md'), root)).toBe(false)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 
   it('detects a directory ignored through .gitignore', () => {
     const root = repo()
     writeFileSync(join(root, '.gitignore'), '.dsh/\n')
     expect(isGitIgnored(join(root, '.dsh', 'memory', 'MEMORY.md'), root)).toBe(true)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 
   it('detects a path ignored through .git/info/exclude', () => {
     const root = repo()
     mkdirSync(join(root, '.git', 'info'), { recursive: true })
     writeFileSync(join(root, '.git', 'info', 'exclude'), '.dsh/memory/\n')
     expect(isGitIgnored(join(root, '.dsh', 'memory', 'MEMORY.md'), root)).toBe(true)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 
   it('reports a non-git directory as not ignored', () => {
     const dir = scratch()
     expect(isGitIgnored(join(dir, '.dsh', 'memory', 'MEMORY.md'), dir)).toBe(false)
-  })
+  }, GIT_CASE_TIMEOUT_MS)
 })
