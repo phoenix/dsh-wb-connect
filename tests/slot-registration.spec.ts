@@ -183,3 +183,44 @@ describe('the two seams coexist without interference', () => {
     expect(() => registerLegacyCards(other)).toThrow(/not declared/)
   })
 })
+
+/**
+ * The Settings panel's own list seat (DSH 0.2.x `settings.section`).
+ *
+ * A *list* slot: ordering is the API, not decoration. The section sits between
+ * the built-in Models page (order 10) and the built-in Plugins section (15),
+ * so it is reachable without scrolling past a user's own pages — third-party
+ * sections register from 100 up. `id` is the nav key the shell also matches an
+ * optional `settings.section.icon` against.
+ */
+describe('settings.section carries the bundle (DSH 0.2.x settings seat)', () => {
+  /** Section id and order as the client entry registers them. */
+  const SECTION_ID = 'workbuddy'
+  const SECTION_ORDER = 20
+
+  /** Declare the settings seat the way the shell does: an entry-owned list. */
+  function declareSectionSlot(core: SlotCore): void {
+    register(core, { name: 'root', children: { 'settings.section': { kind: 'list' } } })
+  }
+
+  it('accepts the section registration and exposes its id to the nav', () => {
+    const core = new SlotCore()
+    declareSectionSlot(core)
+    expect(() => register(core, { name: 'settings.section', id: SECTION_ID, order: SECTION_ORDER }))
+      .not.toThrow()
+    const entries = (core.entries as any)('settings.section') as { options: { id?: string; order?: number } }[]
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.options.id).toBe(SECTION_ID)
+    expect(entries[0]!.options.order).toBe(SECTION_ORDER)
+  })
+
+  it('is rejected on a host that declares no settings seat', () => {
+    // Every pre-0.2 host: the client entry mounts this seam through
+    // `ctx.slots.inject`, whose callback never runs without the declaration,
+    // which is why the Plugins-page entry stays the only surface there.
+    const core = new SlotCore()
+    register(core, { name: 'root', children: {} })
+    expect(() => register(core, { name: 'settings.section', id: SECTION_ID }))
+      .toThrow(/not declared/)
+  })
+})

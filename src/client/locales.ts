@@ -5,6 +5,10 @@ export const en = {
   intro: 'Use the models in the WorkBuddy desktop app (China edition) directly in DSH — zero configuration, ready out of the box.',
   titleAI: 'DSH WorkBuddy AI Connect (International)',
   introAI: 'Use the models in the WorkBuddy AI international desktop app directly in DSH — zero configuration, ready out of the box.',
+  // Settings navigation row. The two card titles above name a product edition,
+  // which is the wrong length for a nav column and says nothing about what the
+  // page holds; this one names the surface instead.
+  nav: 'WorkBuddy',
   expand: 'Expand',
   collapse: 'Collapse',
   loading: 'Loading account…',
@@ -186,6 +190,7 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   intro: '在 DSH 中直接使用 WorkBuddy 国内版桌面 App 包含的模型，开箱即用，无需额外配置。',
   titleAI: 'DSH WorkBuddy AI Connect（国际版）',
   introAI: '在 DSH 中直接使用 WorkBuddy AI 国际版桌面 App 包含的模型，开箱即用，无需额外配置。',
+  nav: 'WorkBuddy',
   expand: '展开',
   collapse: '收起',
   loading: '正在读取账号…',

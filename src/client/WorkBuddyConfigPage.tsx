@@ -50,6 +50,21 @@ export function WorkBuddyConfigPage({ view, t }: WorkBuddyConfigPageProps): Reac
   // Only `view: 'page'` is asked for on this slot today; the one-liner answer
   // keeps the bundle legible if a summary seat ever renders it.
   if (view === 'summary') return t('intro')
+  return <WorkBuddyCards t={t} />
+}
+
+/**
+ * The card list itself, shared by both surfaces that show it: the Plugins
+ * page's bundle entry and the Settings section (`WorkBuddySettingsPage`).
+ *
+ * One component rather than two copies: the cards are the plugin's whole
+ * configuration UI, and a second layout would drift from this one the first
+ * time a card is added.
+ *
+ * @param props.t - this namespace's translate; the cards bind it themselves.
+ * @returns the semantic card list.
+ */
+export function WorkBuddyCards({ t }: { t: WorkBuddyConfigPageProps['t'] }): ReactNode {
   return (
     <ul style={pageStyle}>
       {CARD_VARIANTS.map(variant => (

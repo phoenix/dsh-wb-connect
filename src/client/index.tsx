@@ -2,15 +2,17 @@
  * Browser half: the WorkBuddy account cards, on whichever settings surface the
  * host provides.
  *
- * One bundle serves two DSH generations. DSH 0.1.5 renders plugin cards in the
- * settings Plugins tab, which dispatches the keyed `settings.plugin.item` slot
- * once per served settings namespace (one card per WorkBuddy variant). DSH
- * 0.1.6 moved plugin configuration to the Plugins page, whose
- * `plugins.bundle.config` slot carries one bundle-keyed entry that renders both
- * variants itself. `ctx.slots.inject` follows the slot's declaration lifetime —
- * the callback runs where the slot is declared and simply never runs where it
- * is not — so registering BOTH seams needs no host-version check: each host
- * materializes exactly the seam it ships.
+ * One bundle serves three surfaces, across two DSH generations. DSH 0.1.5
+ * renders plugin cards in the settings Plugins tab, which dispatches the keyed
+ * `settings.plugin.item` slot once per served settings namespace (one card per
+ * WorkBuddy variant). DSH 0.1.6 moved plugin configuration to the Plugins page,
+ * whose `plugins.bundle.config` slot carries one bundle-keyed entry that renders
+ * both variants itself. DSH 0.2.x adds the Settings panel's own section list
+ * (`settings.section`), which this bundle also occupies so the same cards are
+ * reachable without going through Plugins. `ctx.slots.inject` follows the slot's
+ * declaration lifetime — the callback runs where the slot is declared and simply
+ * never runs where it is not — so registering ALL seams needs no host-version
+ * check: each host materializes exactly the seams it ships.
  */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
@@ -31,6 +33,7 @@ import { WorkBuddyUpdateOverlay } from './WorkBuddyUpdateNotice.tsx'
 import { WorkBuddyUpdateStore } from './update-store.ts'
 import { WORKBUDDY_CONNECT_VERSION } from '../version.ts'
 import { WorkBuddyConfigPage } from './WorkBuddyConfigPage.tsx'
+import { WorkBuddySettingsPage } from './WorkBuddySettingsPage.tsx'
 import { CARD_VARIANTS, WorkBuddyPluginCard } from './WorkBuddyPluginCard.tsx'
 import type { WorkBuddyPluginCardInjected } from './WorkBuddyPluginCard.tsx'
 import { en, zh } from './locales.ts'
@@ -72,6 +75,22 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       scope: 'root'
       owner: WorkBuddyLegacySettingsCardOwnerProps
     }
+    /**
+     * Compile-time mirror of DSH 0.2.x's settings-section seat, declared by
+     * `@deepseek-ai/dsh-client-ui-settings` — a package this bundle does not
+     * depend on (the settings base is a *host* package, so requiring it as a
+     * peer would break the pre-0.2 host generations this bundle still loads
+     * into). Mirroring the entry keeps the registration call typed; the runtime
+     * behaviour it describes is the real declaration's: a list slot whose
+     * entries receive the shell's `close` and are dispatched `{ only: id }`.
+     * If a dependency ever ships the real declaration, drop this mirror in its
+     * favour.
+     */
+    'settings.section': {
+      kind: 'list'
+      scope: 'root'
+      owner: WorkBuddySettingsSectionOwnerProps
+    }
   }
 }
 
@@ -83,6 +102,12 @@ interface WorkBuddyLegacySettingsCardOwnerProps {
 /** Owner share of the overlay seat: the frame supplies nothing to entries. */
 interface WorkBuddyShellOverlayOwnerProps {
   children?: never
+}
+
+/** Owner share of the settings-section seat: the shell's `close` affordance. */
+interface WorkBuddySettingsSectionOwnerProps {
+  /** Close the settings panel (the shell owns the open state). */
+  close: () => void
 }
 
 /** Stable browser-plugin name. */
@@ -235,6 +260,30 @@ export function apply(ctx: ClientContext): void {
         key: BUNDLE_NAME,
         locale: namespace,
       }, WorkBuddyConfigPage)) ?? NOOP_DISPOSER
+    ))
+  })
+  // SEAM THREE — the Settings panel's own navigation (DSH 0.2.x
+  // `settings.section`, declared by the settings domain base). The same cards
+  // are reachable straight from Settings instead of through Plugins → this
+  // bundle; both surfaces mount `WorkBuddyCards`, so neither owns a copy.
+  // Hosts without that slot (every pre-0.2 host, and any profile whose
+  // settings shell is disabled) simply never fire this callback, leaving the
+  // Plugins-page entry above as the only surface — no version check needed.
+  guardClientContribution('settings.section page', () => {
+    ctx.slots.inject('settings.section', () => (
+      guardClientContribution('settings.section page', () => ctx.slots.register({
+        name: 'settings.section',
+        id: 'workbuddy',
+        // Right after Models (10) and the built-in Plugins section (15): this
+        // page is about models and accounts, so it belongs near both, and an
+        // explicit order keeps it off the end of the user's own pages (the
+        // third-party ones register from 100 up).
+        order: 20,
+        // The nav label names the surface, not a product edition: the column is
+        // a few characters wide and the two card titles inside say plenty.
+        label: () => t('nav'),
+        locale: namespace,
+      }, WorkBuddySettingsPage)) ?? NOOP_DISPOSER
     ))
   })
   // The reasoning-probe seat in the conversation composer. `modelDirectories`
