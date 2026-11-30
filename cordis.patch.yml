@@ -4,3 +4,10 @@
 - insert:
     - id: llm-workbuddy
       name: dsh-workbuddy-connect
+
+# Memory orchestration is its own row so the two plugins start, stop, and fail
+# independently: a broken memory file must never cost the user their models.
+# Cold memory stays off until a user configures a Hindsight endpoint.
+- insert:
+    - id: memory-orchestrator
+      name: dsh-workbuddy-connect/memory

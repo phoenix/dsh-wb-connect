@@ -7,6 +7,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 // import would fail the client bundle-purity gate.
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import { CARD_VARIANTS, WorkBuddyPluginCard } from './WorkBuddyPluginCard.tsx'
+import { MemoryConfigCard } from './MemoryConfigCard.tsx'
 
 /** Props the Plugins page delivers to the bundle's configuration entry. */
 export type WorkBuddyConfigPageProps =
@@ -29,7 +30,8 @@ const pageStyle: CSSProperties = {
 }
 
 /**
- * Render the bundle's configuration: one status card per WorkBuddy variant.
+ * Render the bundle's configuration: one status card per WorkBuddy variant,
+ * then the memory orchestrator's own card.
  *
  * Both variants share one page. DSH 0.1.6 replaced the settings section's
  * keyed `settings.plugin.item` slot — dispatched once per served settings
@@ -39,6 +41,10 @@ const pageStyle: CSSProperties = {
  * stacked here instead of being dispatched separately. (The 0.1.5 settings tab
  * and its two dispatched cards still exist on 0.1.5 hosts; this page only
  * mounts where the Plugins page declares its slot.)
+ *
+ * The memory card rides here because it is the same bundle, not because it
+ * shares data with the account cards: it reads and writes its own row's
+ * configuration through its own route.
  */
 export function WorkBuddyConfigPage({ view, t }: WorkBuddyConfigPageProps): ReactNode {
   // Only `view: 'page'` is asked for on this slot today; the one-liner answer
@@ -49,6 +55,9 @@ export function WorkBuddyConfigPage({ view, t }: WorkBuddyConfigPageProps): Reac
       {CARD_VARIANTS.map(variant => (
         <WorkBuddyPluginCard key={variant.id} t={t} variant={variant} />
       ))}
+      <li>
+        <MemoryConfigCard t={t} />
+      </li>
     </ul>
   )
 }

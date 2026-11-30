@@ -1,0 +1,693 @@
+/**
+ * The Cordis row for memory orchestration.
+ *
+ * Wiring, in the order the design fixes it:
+ *
+ * 1. `agent/created` (which also covers resume) resolves the project, reads the
+ *    three hot scopes once, and registers one frozen prompt section plus the
+ *    three tools scoped to that Agent.
+ * 2. `agent/turn-stopping` decides — for free — whether the turn earned an
+ *    extraction; only then is the bounded extractor called, and its result never
+ *    re-enters the conversation.
+ *
+ * Nothing here depends on the WorkBuddy connector: this file never imports its
+ * credentials, upstream client, or UI, and a failure in this row cannot stop the
+ * model provider from registering.
+ *
+ * @module memory/plugin
+ */
+
+import { homedir, hostname } from 'node:os'
+import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-tools'
+import {
+  DEFAULT_PROJECT_CHAR_LIMIT,
+  DEFAULT_USER_CHAR_LIMIT,
+  HotStore,
+  readMachineName,
+  renderHotMemory,
+  type MemoryScope,
+  type MemorySnapshot,
+} from './hot-store.ts'
+import { resolveProjectRoot, isGitIgnored, isInsideGitWorkTree, PROJECT_MEMORY_DIR } from './project-identity.ts'
+import { registerMemoryTools } from './tools.ts'
+import type { ColdMemoryPort, HistoryPort } from './tools.ts'
+import type { MemoryCandidate } from './extraction.ts'
+import {
+  ExtractionLedger,
+  ExtractionRunner,
+  EVIDENCE_LIMITS,
+  WRITE_TOOLS,
+  extractionLedgerPath,
+  isSubstantive,
+  type ExtractorModel,
+  type TurnEvidence,
+  type TurnSignals,
+} from './extraction.ts'
+import { HindsightAdapter } from './hindsight-adapter.ts'
+import { SessionHistoryAdapter, type SessionQueryLike } from './session-history.ts'
+import { LlmExtractor, type ExtractionRoute, type LlmStreamLike } from './llm-extractor.ts'
+import { createMemoryKey, registerMemoryStatusRoute } from './status-route.ts'
+import type { MemoryCardConfig, MemoryCardPaths, MemoryCardUpdate } from './status-path.ts'
+
+/** Stable Cordis plugin name for the memory row. */
+export const name = 'memory-orchestrator'
+
+/**
+ * The slice of an Agent this row reads.
+ *
+ * Declared locally rather than imported from `@deepseek-ai/dsh-agent`: that
+ * package's types reach `@deepseek-ai/dsh-session-projection`, whose
+ * `declare module '@deepseek-ai/cordis'` augmentation fixes
+ * `Context.sessionProjections` to the real registry. The #116 suite declares its
+ * own narrower stand-in for that same service, so importing the real types here
+ * makes the two declarations collide and breaks typechecking for the whole
+ * program. Only the members below are used; every one of them is part of the
+ * public Agent surface, so the local shape cannot drift silently — a rename
+ * fails at the cast sites in `apply()` and in `handleTurnStopping()`.
+ */
+export interface AgentLike {
+  readonly id: string
+  readonly session: TurnCollectorSession
+  readonly model: { current: () => Readonly<ExtractionRoute> | undefined }
+  readonly ctx: ScopedAgentContext
+}
+
+/** The per-Agent services this row registers into. */
+export interface ScopedAgentContext {
+  readonly llm: unknown
+  readonly systemPrompt: {
+    section: (input: { name: string; order: number; text: string; interpolate: boolean }) => () => void
+  }
+  readonly tools: { register: (tool: unknown) => () => void }
+  on: (event: string, listener: (payload: { turn: number }) => void) => () => void
+}
+
+/** Prompt section name registered for an Agent's frozen hot memory. */
+export const MEMORY_SECTION_NAME = 'memory:hot'
+
+/**
+ * Section order. First-party guidance occupies 0–10200, so this lands after it
+ * and reads as background context rather than as operating rules.
+ */
+export const MEMORY_SECTION_ORDER = 10300
+
+/** A logger shaped like the Cordis one, narrowed to what this plugin uses. */
+export interface MemoryLogger {
+  warn(message: string): void
+  info(message: string): void
+}
+
+/** Inputs the plugin needs from its host and from tests. */
+export interface MemoryPluginDeps {
+  readonly store: HotStore
+  readonly section: (input: {
+    name: string
+    order: number
+    text: string
+    interpolate: boolean
+  }) => () => void
+  readonly registerTool: (tool: unknown) => () => void
+  readonly logger: MemoryLogger
+  /** Cold-memory port; absent until Hindsight is configured. */
+  readonly cold?: ColdMemoryPort | undefined
+  /** Raw-history port; absent when no session-query backend is mounted. */
+  readonly history?: HistoryPort | undefined
+  /** Extraction runner; absent when automatic extraction is disabled. */
+  readonly extraction?: ExtractionRunner | undefined
+  /** Model used for extraction, so the runner and the plugin agree. */
+  readonly extractorModel?: ExtractorModel | undefined
+}
+
+/** What the plugin exposes to its host. */
+export interface MemoryPlugin {
+  /** Handle `agent/created`: resolve the project and register the frozen section. */
+  onAgentCreated(sessionId: string, cwd: string): void
+  /** Handle `agent/turn-stopping`: classify the turn and, if warranted, extract. */
+  onTurnStopping(sessionId: string, turnId: number, signals: TurnSignals, evidence: TurnSignals extends never ? never : Omit<TurnEvidence, 'sessionId' | 'turnId'>): Promise<void>
+  /** Handle `agent/disposed`: forget the tracked Agent. */
+  onAgentDisposed(sessionId: string): void
+  /** Register the three model-facing tools. */
+  registerTools(): void
+  /** Whether an Agent is currently tracked. */
+  isTracked(sessionId: string): boolean
+}
+
+/**
+ * Render the hot memory one Agent should receive.
+ *
+ * The wrapper states the authority rule explicitly: memory is background fact,
+ * and live evidence wins. Without it a stale line reads like a current order.
+ * @param store - the hot store.
+ * @returns the prompt text, empty when nothing is stored.
+ */
+export function memorySectionText(store: HotStore): string {
+  const parts: MemorySnapshot[] = store.readAllSync()
+  const body = renderHotMemory(parts)
+  if (body === '') return ''
+  return [
+    '以下是你保存的长期记忆，作为背景事实注入。',
+    '它们可能已经过时：当前用户输入、代码现状和实时验证永远优先；',
+    '不要仅凭记忆断言代码或环境的状态。',
+    '',
+    body,
+  ].join('\n')
+}
+
+/**
+ * Build the plugin.
+ * @param deps - host services and the hot store.
+ * @returns lifecycle hooks and tool registration.
+ */
+export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
+  const tracked = new Map<string, { projectRoot: string }>()
+
+  return {
+    onAgentCreated(sessionId: string, cwd: string): void {
+      let text: string
+      try {
+        text = memorySectionText(deps.store)
+      } catch (error) {
+        deps.logger.warn(
+          `memory: hot memory unavailable for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        return
+      }
+      if (text !== '') {
+        deps.section({
+          name: MEMORY_SECTION_NAME,
+          order: MEMORY_SECTION_ORDER,
+          text,
+          interpolate: false,
+        })
+      }
+      tracked.set(sessionId, { projectRoot: resolveProjectRoot(cwd) })
+    },
+
+    async onTurnStopping(sessionId, turnId, signals, evidence): Promise<void> {
+      if (deps.extraction === undefined) return
+      if (!isSubstantive(signals)) return
+      // A failed extraction is reported, never rethrown into the turn: the
+      // user's answer already succeeded and must not be reopened by bookkeeping.
+      await deps.extraction.run({ ...evidence, sessionId, turnId })
+    },
+
+    onAgentDisposed(sessionId: string): void {
+      tracked.delete(sessionId)
+    },
+
+    registerTools(): void {
+      registerMemoryTools({
+        store: deps.store,
+        logger: deps.logger,
+        ...(deps.cold === undefined ? {} : { cold: deps.cold }),
+        ...(deps.history === undefined ? {} : { history: deps.history }),
+        registerTool: deps.registerTool,
+      })
+    },
+
+    isTracked(sessionId: string): boolean {
+      return tracked.has(sessionId)
+    },
+  }
+}
+
+/** Plugin configuration. Cold memory stays off until a user configures it. */
+export interface Config {
+  /** Whether the memory row runs at all. */
+  enabled?: boolean
+  /** Whether a new or resumed Agent receives hot memory automatically. */
+  hotMemoryEnabled?: boolean
+  /**
+   * Whether cold memory is available. Off by default: an upgrade must never
+   * start sending conversation content to a remote service implicitly.
+   */
+  coldMemoryEnabled?: boolean
+  /** Whether a substantive completed turn triggers one bounded extraction. */
+  autoExtractionEnabled?: boolean
+  /** Whether an explicit history request triggers recall automatically. */
+  autoRecallEnabled?: boolean
+  /** Character budget for user hot memory. */
+  userCharLimit?: number
+  /** Character budget for project hot memory. */
+  projectCharLimit?: number
+  /** Hindsight base URL; required before cold memory works. */
+  hindsightUrl?: string
+  /** Hindsight bank id; the shared `coding` bank by long-standing user policy. */
+  hindsightBankId?: string
+  /** Machine name recorded with machine-specific facts. */
+  machine?: string
+}
+
+/**
+ * Schema mirroring {@link Config}.
+ *
+ * The name is load-bearing: the loader validates a row's `config` against the
+ * plugin's exported `Config` and nothing else. Under any other name the schema
+ * is never applied, `apply()` receives `undefined`, and the row fails at its
+ * first field read. `ConfigSchema` stays exported as the same object for
+ * existing callers.
+ */
+export const Config = z.object({
+  enabled: z.boolean().default(true).description('是否启用记忆编排'),
+  hotMemoryEnabled: z.boolean().default(true).description('是否在新会话自动注入热记忆'),
+  coldMemoryEnabled: z.boolean().default(false).description('是否启用 Hindsight 冷记忆（需要先配置）'),
+  autoExtractionEnabled: z.boolean().default(true).description('实质回合结束后是否自动提取'),
+  autoRecallEnabled: z.boolean().default(true).description('历史意图是否自动触发召回'),
+  userCharLimit: z.number().default(DEFAULT_USER_CHAR_LIMIT).description('用户热记忆字符上限'),
+  projectCharLimit: z.number().default(DEFAULT_PROJECT_CHAR_LIMIT).description('项目热记忆字符上限'),
+  hindsightUrl: z.string().description('Hindsight 服务地址'),
+  hindsightBankId: z.string().description('Hindsight bank 名称'),
+  machine: z.string().description('本机名称，写入机器相关记忆时使用'),
+}) as unknown as z<Config>
+
+/** Back-compat alias: both names are the same schema object. */
+export const ConfigSchema = Config
+
+/**
+ * Resolve the user memory root from the harness home.
+ * @param env - environment carrying `DSH_HOME`.
+ * @param home - operating-system home.
+ * @returns the memory root.
+ */
+export function userMemoryRoot(env: NodeJS.ProcessEnv, home: string = homedir()): string {
+  const configured = env.DSH_HOME?.trim()
+  const base = configured !== undefined && configured !== '' ? configured : join(home, '.dsh')
+  return join(base, 'memory')
+}
+
+/**
+ * Apply one extracted candidate to the right store.
+ * @param store - the hot store.
+ * @param cold - the cold port, when configured.
+ * @param candidate - the candidate to apply.
+ * @param evidence - the turn it came from.
+ */
+async function applyCandidate(
+  store: HotStore,
+  cold: ColdMemoryPort | undefined,
+  candidate: MemoryCandidate,
+  evidence: TurnEvidence,
+): Promise<void> {
+  if (candidate.scope === 'cold') {
+    if (cold === undefined) throw new Error('cold memory is not configured')
+    const outcome = await cold.retain({
+      text: candidate.text,
+      scope: 'cold',
+      kind: candidate.kind ?? 'note',
+      ...(evidence.machine === '' ? {} : { machine: evidence.machine }),
+    })
+    if (!outcome.accepted) throw new Error(outcome.detail)
+    return
+  }
+  const scope: MemoryScope = candidate.scope
+  const operation = candidate.supersedes === undefined
+    ? { operation: 'add' as const, section: candidate.section, text: candidate.text }
+    : {
+      operation: 'patch' as const,
+      section: candidate.section,
+      match: candidate.supersedes,
+      text: candidate.text,
+    }
+  await store.update(scope, operation)
+}
+
+/**
+ * Read an optional service without declaring it in `inject`.
+ *
+ * Reading `ctx.sessionQuery` directly is not the same thing: cordis resolves
+ * service properties through a proxy that throws `cannot get property ... without
+ * inject` when the entry never declared the dependency. The throw lands inside
+ * `agent/created`, which the registry awaits, so session creation fails instead
+ * of the optional feature switching itself off. `ctx.get()` is the documented
+ * unchecked read and returns `undefined` when nothing provides the service.
+ *
+ * @param ctx - the plugin context.
+ * @param name - the service name.
+ * @returns the live service instance, or `undefined` when unavailable.
+ */
+export function optionalService<T>(ctx: Context, name: string): T | undefined {
+  const service = ctx.get(name)
+  return service === undefined || service === null ? undefined : service as T
+}
+
+/**
+ * The card's configuration document, from the config this row is running under.
+ * @param config - resolved plugin configuration.
+ * @returns what the card renders.
+ */
+export function cardConfig(config: Config): MemoryCardConfig {
+  return {
+    enabled: config.enabled !== false,
+    hotMemoryEnabled: config.hotMemoryEnabled !== false,
+    coldMemoryEnabled: config.coldMemoryEnabled === true,
+    autoExtractionEnabled: config.autoExtractionEnabled !== false,
+    ...config.hindsightUrl === undefined || config.hindsightUrl.trim() === ''
+      ? {}
+      : { hindsightUrl: config.hindsightUrl.trim() },
+    ...config.hindsightBankId === undefined || config.hindsightBankId.trim() === ''
+      ? {}
+      : { hindsightBankId: config.hindsightBankId.trim() },
+    ...config.machine === undefined || config.machine.trim() === ''
+      ? {}
+      : { machine: config.machine.trim() },
+  }
+}
+
+/**
+ * The files the row writes, for the card's "where is this going" lines.
+ * @param env - environment carrying `DSH_HOME`.
+ * @param cwd - the directory the memory row's host process is working in.
+ * @returns both roots, and whether Git would commit the project one.
+ */
+export function cardPaths(env: NodeJS.ProcessEnv, cwd: string = process.cwd()): MemoryCardPaths {
+  const userMemory = userMemoryRoot(env)
+  const projectRoot = resolveProjectRoot(cwd)
+  // Outside a Git work tree there is no repository to advise about, and
+  // reporting "not ignored" there would be a false alarm.
+  if (!isInsideGitWorkTree(projectRoot)) return { userMemory }
+  const projectMemory = join(projectRoot, PROJECT_MEMORY_DIR)
+  return {
+    userMemory,
+    projectMemory,
+    projectUntracked: !isGitIgnored(projectMemory, projectRoot),
+  }
+}
+
+/**
+ * Count the turns the extraction ledger has recorded.
+ *
+ * A missing ledger is zero — the ordinary state before the first extraction —
+ * and an unreadable one is also zero: the card's line says "none yet", which is
+ * true enough, and a broken state file must not blank the whole card.
+ * @param userRoot - the user memory root.
+ * @returns how many turns are recorded.
+ */
+export async function countExtractions(userRoot: string): Promise<number> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(extractionLedgerPath(userRoot), 'utf8'))
+    return typeof parsed === 'object' && parsed !== null ? Object.keys(parsed).length : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Persist one configuration change through DSH's own config editor.
+ *
+ * The profile patch belongs to the user, so this never edits it directly: the
+ * editor keeps the rest of the file, validates the candidate, serializes the
+ * write against other profile changes, and applies it through the normal Loader
+ * path. A rejection comes back as a reason the card shows, never as a silent
+ * success.
+ * @param ctx - the memory row's context.
+ * @param update - the fields to change.
+ * @returns `undefined` on success, or why the write was refused.
+ */
+export async function saveCardConfig(
+  ctx: Context,
+  update: MemoryCardUpdate,
+): Promise<string | undefined> {
+  const editor = ctx.get('configEditor') as {
+    edit: (
+      entry: unknown,
+      change: (current: Record<string, unknown>) => Record<string, unknown>,
+    ) => Promise<void>
+  } | undefined
+  const entry = (ctx as unknown as { fiber?: { entry?: unknown } }).fiber?.entry
+  if (editor === undefined || entry === undefined) return 'this profile cannot persist plugin configuration'
+  await editor.edit(entry, current => {
+    const next: Record<string, unknown> = { ...current }
+    if ('hindsightUrl' in update) next['hindsightUrl'] = update.hindsightUrl.trim()
+    if ('hindsightBankId' in update) next['hindsightBankId'] = update.hindsightBankId.trim() === ''
+      ? undefined
+      : update.hindsightBankId.trim()
+    for (const field of ['enabled', 'hotMemoryEnabled', 'coldMemoryEnabled', 'autoExtractionEnabled'] as const) {
+      const value = (update as Record<string, unknown>)[field]
+      if (typeof value === 'boolean') next[field] = value
+    }
+    // A blank url must not leave a key behind: `hindsightUrl: ''` would read as
+    // configured-but-empty and the card would offer cold memory it cannot reach.
+    if (next['hindsightUrl'] === '') delete next['hindsightUrl']
+    return next
+  })
+  return undefined
+}
+
+/**
+ * Mount the card's route, when this profile serves a browser at all.
+ * @param ctx - the memory row's context.
+ * @param config - resolved plugin configuration.
+ */
+function registerCardRoute(ctx: Context, config: Config): void {
+  ctx.inject(['webServer'], webCtx => {
+    const key = createMemoryKey()
+    registerMemoryStatusRoute(webCtx, {
+      config: () => cardConfig(config),
+      paths: () => cardPaths(process.env),
+      extractionCount: () => countExtractions(userMemoryRoot(process.env)),
+      save: async update => saveCardConfig(ctx, update),
+    }, key)
+  })
+}
+
+/**
+ * Cordis entry point.
+ * @param ctx - the plugin context.
+ * @param config - resolved plugin configuration.
+ */
+export function apply(ctx: Context, config: Config): void {  // The route below must keep answering even while the row is switched off:
+  // otherwise the switch itself could never be turned back on from the UI.
+  registerCardRoute(ctx, config)
+
+  if (config.enabled === false) return
+  const logger: MemoryLogger = {
+    warn: message => ctx.logger.warn(`dsh-memory: ${message}`),
+    info: message => ctx.logger.info(`dsh-memory: ${message}`),
+  }
+
+  ctx.on('agent/created', (({ agent }: { agent: AgentLike }) => {
+    const cwd = agent.session.header.cwd ?? process.cwd()
+    const projectRoot = resolveProjectRoot(cwd)
+    const userRoot = userMemoryRoot(process.env)
+    const store = new HotStore({
+      projectRoot,
+      userRoot,
+      ...(config.machine === undefined ? {} : { machine: config.machine }),
+      ...(config.userCharLimit === undefined ? {} : { userCharLimit: config.userCharLimit }),
+      ...(config.projectCharLimit === undefined ? {} : { projectCharLimit: config.projectCharLimit }),
+    })
+
+    const cold = config.coldMemoryEnabled === true && config.hindsightUrl !== undefined
+      ? new HindsightAdapter({
+        baseUrl: config.hindsightUrl,
+        bankId: config.hindsightBankId ?? 'coding',
+        machine: store.machine,
+        projectId: projectRoot,
+      })
+      : undefined
+
+    // Resolved once per Agent, not at plugin load: the query backend may mount
+    // after this row, and an absent one must degrade, not throw.
+    const sessionQuery = optionalService<SessionQueryLike>(ctx, 'sessionQuery')
+    const history = sessionQuery === undefined
+      ? undefined
+      : new SessionHistoryAdapter(sessionQuery)
+
+    const extraction = config.autoExtractionEnabled === false
+      ? undefined
+      : new ExtractionRunner({
+        ledger: new ExtractionLedger(extractionLedgerPath(userRoot)),
+        // The Agent's own scoped context carries both the LLM service and the
+        // model selection, so extraction rides the session's existing route.
+        model: new LlmExtractor({
+          llm: agent.ctx.llm as unknown as LlmStreamLike,
+          selection: () => agent.model.current(),
+        }),
+        readExisting: async () => {
+          const parts = await store.readAll()
+          return parts.map(part => part.markdown).join('\n').slice(0, 4000)
+        },
+        apply: async (candidate, evidence) => applyCandidate(store, cold, candidate, evidence),
+        logger,
+      })
+
+    const plugin = createMemoryPlugin({
+      store,
+      section: input => agent.ctx.systemPrompt.section(input),
+      registerTool: tool => agent.ctx.tools.register(tool as never),
+      logger,
+      ...(cold === undefined ? {} : { cold }),
+      ...(history === undefined ? {} : { history }),
+      ...(extraction === undefined ? {} : { extraction }),
+    })
+    plugin.onAgentCreated(agent.id, cwd)
+    plugin.registerTools()
+    if (extraction !== undefined) {
+      agent.ctx.on('agent/turn-stopping', ((payload: { turn: number }) => {
+        void handleTurnStopping(agent, plugin, store, payload.turn, history, logger)
+      }) as never)
+    }
+    agent.ctx.on('agent/disposed', () => {
+      plugin.onAgentDisposed(agent.id)
+    })
+    return undefined
+  }) as never)
+}
+
+/**
+ * The slice of a Session this module reads.
+ *
+ * DSH's `Session` has no `events` array: the committed log is read through
+ * `snapshotEvents()`, and every event keeps its payload under `data`. Both
+ * facts matter here — reading a non-existent array silently yields an empty
+ * turn, and an empty turn is never substantive, so automatic extraction would
+ * never run.
+ */
+export interface TurnCollectorSession {
+  readonly header: { readonly cwd?: string }
+  snapshotEvents: () => readonly unknown[]
+}
+
+/** The slice of an Agent this module reads while collecting a turn. */
+export interface TurnCollectorAgent {
+  readonly session: TurnCollectorSession
+}
+
+/**
+ * Read one turn's committed events.
+ *
+ * An unreadable log answers an empty list — extraction then classifies the
+ * turn as having produced nothing, which costs one skipped turn instead of
+ * breaking the one that just finished.
+ * @param session - the closing Agent's session.
+ * @returns the committed events, oldest first.
+ */
+function readEvents(session: TurnCollectorSession): readonly unknown[] {
+  try {
+    return session.snapshotEvents() ?? []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Collect what one closing turn actually produced.
+ *
+ * The signal set is derived from the session log rather than from model
+ * self-report: a turn "did work" when its successful tool calls include a
+ * writer, or when the user stated a rule that the caller already flagged.
+ *
+ * A `tool/result` carries no tool name of its own — it names a `callId` that
+ * the matching `tool/call` declared — so the call ids are collected in the
+ * same pass. A result whose call event predates the snapshot is left unnamed
+ * rather than guessed: an unnamed tool would be neither a writer nor
+ * evidence of work.
+ * @param agent - the closing Agent.
+ * @param turn - the turn number about to close.
+ * @returns signals plus the bounded evidence the extractor needs.
+ */
+export async function collectTurn(
+  agent: TurnCollectorAgent,
+  turn: number,
+): Promise<{ signals: TurnSignals; evidence: Omit<TurnEvidence, 'sessionId' | 'turnId'> }> {
+  const events = readEvents(agent.session)
+  const userParts: string[] = []
+  const assistantParts: string[] = []
+  const toolDigest: string[] = []
+  const succeededTools: string[] = []
+  /** Tool name per call id, from the `tool/call` events of this turn. */
+  const callNames = new Map<string, string>()
+
+  for (const raw of events) {
+    if (typeof raw !== 'object' || raw === null) continue
+    const event = raw as { type?: string; data?: Record<string, unknown> }
+    const data = event.data
+    if (data === undefined) continue
+    if (typeof data['turn'] === 'number' && data['turn'] !== turn) continue
+    const message = data['message'] as { content?: unknown; toolCallId?: string; isError?: boolean } | undefined
+    if (event.type === 'user/message') userParts.push(textOf(message?.content ?? data['content']))
+    if (event.type === 'assistant/message') assistantParts.push(textOf(message?.content))
+    if (event.type === 'tool/call') {
+      const callId = data['callId']
+      const name = data['name']
+      if (typeof callId === 'string' && typeof name === 'string') callNames.set(callId, name)
+    }
+    if (event.type === 'tool/result') {
+      // A failed tool wrote nothing, so it must not count as work.
+      if (message?.isError === true) continue
+      const callId = message?.toolCallId
+      const name = typeof callId === 'string' ? callNames.get(callId) : undefined
+      if (name === undefined) continue
+      succeededTools.push(name)
+      toolDigest.push(`${name}: ${textOf(message?.content).slice(0, 200)}`)
+    }
+  }
+
+  const filesChanged = succeededTools.some(tool => WRITE_TOOLS.has(tool))
+  const cwd = agent.session.header.cwd ?? process.cwd()
+  return {
+    signals: {
+      succeededTools,
+      filesChanged,
+      producedText: assistantParts.join('').trim() !== '',
+      completed: true,
+    },
+    evidence: {
+      cwd,
+      projectRoot: resolveProjectRoot(cwd),
+      machine: readMachineName(process.env, hostname()),
+      userText: userParts.join('\n').slice(0, EVIDENCE_LIMITS.userText),
+      assistantText: assistantParts.join('\n').slice(0, EVIDENCE_LIMITS.assistantText),
+      toolDigest: toolDigest.slice(0, 40),
+      existingMemory: '',
+    },
+  }
+}
+
+/**
+ * Read the plain text of any message content shape.
+ * @param content - message content.
+ * @returns concatenated text.
+ */
+function textOf(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map(block => (typeof block === 'object' && block !== null && 'text' in block
+      ? String((block as { text: unknown }).text)
+      : ''))
+    .join('')
+}
+
+/**
+ * Handle a closing turn end to end, reporting failures without reopening it.
+ * @param agent - the closing Agent.
+ * @param plugin - the memory plugin.
+ * @param store - the hot store, used to snapshot existing memory.
+ * @param turn - the closing turn number.
+ * @param history - optional history port (unused here; kept for symmetry).
+ * @param logger - diagnostic sink.
+ */
+async function handleTurnStopping(
+  agent: AgentLike,
+  plugin: MemoryPlugin,
+  store: HotStore,
+  turn: number,
+  history: HistoryPort | undefined,
+  logger: MemoryLogger,
+): Promise<void> {
+  try {
+    const { signals, evidence } = await collectTurn(agent, turn)
+    if (!isSubstantive(signals)) return
+    const existing = (await store.readAll()).map(part => part.markdown).join('\n')
+    await plugin.onTurnStopping(agent.id, turn, signals, { ...evidence, existingMemory: existing })
+  } catch (error) {
+    logger.warn(`memory: turn ${turn} extraction skipped: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  void history
+}

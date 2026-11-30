@@ -1,0 +1,1078 @@
+import z from "@deepseek-ai/schemastery";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Context } from "@deepseek-ai/cordis";
+//#region src/memory/document.d.ts
+/**
+ * The hot memory file's format: one readable Markdown document, edited in
+ * place. Sections carry the memory kind, so no per-entry ids, timestamps, or
+ * provenance arrays accumulate. Entries are list items and may wrap across
+ * lines; anything else in a section is kept verbatim as a note.
+ *
+ * Every operation returns a new document. Ambiguity is an error rather than a
+ * guess: a patch that matches two entries asks the caller to disambiguate.
+ *
+ * @module memory/document
+ */
+/** Section title owning one class of memory. */
+type SectionTitle = string;
+/** The section the agent may rewrite on its own; every other section is user-owned. */
+declare const AGENT_SECTION: SectionTitle;
+/** Why the extractor may or may not rewrite a section. */
+type SectionOwnership = 'explicit' | 'agent';
+/** One list item in a section, kept as its original lines. */
+interface MemoryEntry {
+  /** Body text with continuation lines joined by `\n`, trimmed. */
+  readonly text: string;
+}
+/** One `## title` section of the document. */
+interface MemorySection {
+  readonly title: SectionTitle;
+  readonly entries: readonly MemoryEntry[];
+  /** Non-list prose that belongs to this section and is preserved untouched. */
+  readonly notes: readonly string[];
+}
+/** A parsed hot memory file. */
+interface MemoryDocument {
+  readonly sections: readonly MemorySection[];
+}
+/** An empty document, ready for the first entry. */
+declare const EMPTY_MEMORY_DOCUMENT: MemoryDocument;
+/** Where an entry goes: the section it belongs to. */
+interface EntryTarget {
+  readonly section: SectionTitle;
+  readonly text: string;
+}
+/** A patch addressed by the section and the current text of its target. */
+interface EntryPatch {
+  readonly section: SectionTitle;
+  /** Current text, or a unique prefix of it. */
+  readonly match: string;
+  readonly text: string;
+}
+/**
+ * Decide whether the agent may rewrite a section on its own.
+ * Unknown titles are user-owned: silence must never authorize a rewrite.
+ * @param title - section heading text.
+ * @returns `agent` only for the dedicated auto section.
+ */
+declare function classifySection(title: SectionTitle): SectionOwnership;
+/**
+ * Read one Markdown file into sections.
+ * @param markdown - raw file content.
+ * @returns the parsed document.
+ * @throws when a section heading appears twice, because editing it would be ambiguous.
+ */
+declare function parseMemoryDocument(markdown: string): MemoryDocument;
+/**
+ * Render a document back to Markdown, one blank line between sections.
+ * @param document - the document to render.
+ * @returns the file content, always ending in a newline (or empty).
+ */
+declare function renderMemoryDocument(document: MemoryDocument): string;
+/**
+ * Read the display text of an entry.
+ * @param entry - the entry.
+ * @returns its text.
+ */
+declare function entryText(entry: MemoryEntry): string;
+/**
+ * Append one entry, creating the section when needed.
+ * @param document - the document.
+ * @param target - section and text.
+ * @returns the updated document.
+ * @throws when an equivalent entry already exists.
+ */
+declare function appendEntry(document: MemoryDocument, target: EntryTarget): MemoryDocument;
+/**
+ * Rewrite one entry in place, keeping its position.
+ * @param document - the document.
+ * @param patch - section, match, and replacement text.
+ * @returns the updated document.
+ */
+declare function patchEntry(document: MemoryDocument, patch: EntryPatch): MemoryDocument;
+/**
+ * Remove one entry, dropping the section when it becomes empty.
+ * @param document - the document.
+ * @param patch - section and match.
+ * @returns the updated document.
+ */
+declare function removeEntry(document: MemoryDocument, patch: Omit<EntryPatch, 'text'>): MemoryDocument;
+/**
+ * Replace an outdated entry with its correction, keeping its position.
+ * @param document - the document.
+ * @param patch - section, match, and corrected text.
+ * @returns the updated document.
+ */
+declare function supersedeEntry(document: MemoryDocument, patch: EntryPatch): MemoryDocument;
+/**
+ * List the sections the agent may not rewrite.
+ * @param document - the document.
+ * @returns user-owned section titles, in file order.
+ */
+declare function protectedSections(document: MemoryDocument): SectionTitle[];
+/**
+ * Render the document for a prompt or an extractor input.
+ * @param document - the document.
+ * @param options.onlyWritable - include only sections the agent may rewrite.
+ * @returns Markdown text, or an empty string when nothing qualifies.
+ */
+declare function visibleText(document: MemoryDocument, options?: {
+  onlyWritable?: boolean;
+}): string;
+//#endregion
+//#region src/memory/hot-store.d.ts
+/** Default user budget in characters. */
+declare const DEFAULT_USER_CHAR_LIMIT = 2200;
+/** Default project budget in characters. */
+declare const DEFAULT_PROJECT_CHAR_LIMIT = 3000;
+/** Which memory file an operation addresses. */
+type MemoryScope = 'user' | 'machine' | 'project';
+/** One hot-store operation, applied in order inside a single atomic batch. */
+type MemoryOperation = {
+  readonly operation: 'add';
+  readonly section: string;
+  readonly text: string;
+} | {
+  readonly operation: 'patch';
+  readonly section: string;
+  readonly match: string;
+  readonly text: string;
+} | {
+  readonly operation: 'invalidate';
+  readonly section: string;
+  readonly match: string;
+};
+/** Result of a committed batch. */
+interface MemoryWriteResult {
+  readonly scope: MemoryScope;
+  readonly path: string;
+  /** Rendered length after the write. */
+  readonly length: number;
+  /** Configured limit for this scope. */
+  readonly limit: number;
+  /** Set when the file is inside Git and not excluded; the caller should relay it. */
+  readonly warning?: string;
+}
+/** A file read back from disk. */
+interface MemorySnapshot {
+  readonly scope: MemoryScope;
+  readonly path: string;
+  readonly markdown: string;
+  readonly document: MemoryDocument;
+}
+/** Where one scoped file lives. */
+interface MemoryLocation {
+  readonly scope: MemoryScope;
+  readonly projectRoot?: string;
+  readonly userRoot?: string;
+  readonly machine?: string;
+}
+/** Options for {@link HotStore}. */
+interface HotStoreOptions {
+  readonly projectRoot?: string;
+  readonly userRoot: string;
+  readonly machine?: string;
+  readonly userCharLimit?: number;
+  readonly projectCharLimit?: number;
+}
+/**
+ * Read the machine's display name.
+ *
+ * An explicit `DSH_MACHINE_NAME` wins so a user can name the machine the way
+ * the global AGENTS.md rule requires; otherwise the host name keeps two
+ * machines' facts apart without any configuration.
+ * @param env - environment to read.
+ * @param fallback - host name to use when the variable is absent.
+ * @returns the machine name.
+ */
+declare function readMachineName(env: NodeJS.ProcessEnv, fallback: string): string;
+/**
+ * Compose the absolute path of one scoped memory file.
+ * @param location - scope plus the roots that apply.
+ * @returns the file path.
+ * @throws when a machine or project scope lacks its required root.
+ */
+declare function memoryFilePathFor(location: MemoryLocation): string;
+/**
+ * The hot memory store.
+ *
+ * All writes for one file run through a process-local queue and a cross-process
+ * lock, and each write re-reads the file first, so a concurrent writer's entry
+ * is never replaced by stale state.
+ */
+declare class HotStore {
+  #private;
+  constructor(options: HotStoreOptions);
+  /** The machine these memory files belong to. */
+  get machine(): string;
+  /** The project root in effect, when project memory is available. */
+  get projectRoot(): string | undefined;
+  /**
+   * Absolute path of one scoped file.
+   * @param scope - target scope.
+   * @returns the path.
+   */
+  pathFor(scope: MemoryScope): string;
+  /**
+   * Character budget for one scope.
+   * @param scope - target scope.
+   * @returns the configured limit.
+   */
+  limitFor(scope: MemoryScope): number;
+  /**
+   * Read one scoped file, treating an absent file as empty.
+   * @param scope - target scope.
+   * @returns the snapshot.
+   */
+  readSync(scope: MemoryScope): MemorySnapshot;
+  /**
+   * Read one scoped file asynchronously.
+   * @param scope - target scope.
+   * @returns the snapshot.
+   */
+  read(scope: MemoryScope): Promise<MemorySnapshot>;
+  /**
+   * Read every scope an Agent should see.
+   * @returns user, machine, and project snapshots in prompt order.
+   */
+  readAllSync(): MemorySnapshot[];
+  /**
+   * Read every scope an Agent should see.
+   * @returns user, machine, and project snapshots in prompt order.
+   */
+  readAll(): Promise<MemorySnapshot[]>;
+  /**
+   * Apply one batch of operations to a scoped file.
+   * @param scope - target scope.
+   * @param operations - one operation or an ordered batch.
+   * @returns the committed result.
+   */
+  update(scope: MemoryScope, operations: MemoryOperation | readonly MemoryOperation[]): Promise<MemoryWriteResult>;
+}
+/**
+ * Render the hot memory a new Agent should see.
+ *
+ * Returns an empty string when every scope is empty, so an unconfigured install
+ * adds no prompt text at all.
+ * @param parts - per-scope snapshots in prompt order.
+ * @returns the prompt section body.
+ */
+declare function renderHotMemory(parts: readonly MemorySnapshot[]): string;
+//#endregion
+//#region src/memory/tools.d.ts
+/** Scope names the model may pass, mapped onto the hot store's scopes. */
+declare const SCOPE_VALUES: readonly ["user", "machine", "project", "cold"];
+/** Scope literal accepted from the model. */
+type ToolScope = (typeof SCOPE_VALUES)[number];
+/** One cold-memory hit, as this plugin reports it. */
+interface ColdMemoryHit {
+  readonly text: string;
+  readonly kind?: string;
+  readonly project?: string;
+  readonly machine?: string;
+  readonly observedAt?: string;
+}
+/** The cold-memory port. Absent when Hindsight is not configured. */
+interface ColdMemoryPort {
+  recall(input: {
+    query: string;
+    includeOtherProjects?: boolean;
+    budget: 'mid';
+    maxTokens: number;
+  }): Promise<readonly ColdMemoryHit[]>;
+  retain(input: {
+    text: string;
+    scope: ToolScope;
+    kind: string;
+    project?: string;
+    machine?: string;
+    evidence?: string;
+  }): Promise<{
+    accepted: boolean;
+    detail: string;
+  }>;
+}
+/** The raw-history port, backed by DSH's own session query service. */
+interface HistoryPort {
+  search(input: {
+    query: string;
+    limit: number;
+  }): Promise<readonly {
+    sessionId: string;
+    title?: string;
+    createdAt?: string;
+    excerpt: string;
+  }[]>;
+  read(input: {
+    sessionId: string;
+    before: number;
+    after: number;
+  }): Promise<readonly {
+    seq: number;
+    type: string;
+    text: string;
+  }[]>;
+}
+/** Everything the tools need. */
+interface ToolDeps {
+  readonly store: HotStore;
+  readonly logger: MemoryLogger;
+  readonly cold?: ColdMemoryPort | undefined;
+  readonly history?: HistoryPort | undefined;
+}
+/**
+ * Build the `memory_update` tool.
+ * @param deps - tool dependencies.
+ * @returns the tool definition.
+ */
+declare function memoryUpdateTool(deps: ToolDeps): import("@deepseek-ai/dsh-tools").ToolDefinition;
+/**
+ * Build the `memory_recall` tool.
+ * @param deps - tool dependencies.
+ * @returns the tool definition.
+ */
+declare function memoryRecallTool(deps: ToolDeps): import("@deepseek-ai/dsh-tools").ToolDefinition;
+/**
+ * Build the `session_search` tool.
+ * @param deps - tool dependencies.
+ * @returns the tool definition.
+ */
+declare function sessionSearchTool(deps: ToolDeps): import("@deepseek-ai/dsh-tools").ToolDefinition;
+/**
+ * Register all three tools.
+ * @param deps - tool dependencies and the registrar.
+ */
+declare function registerMemoryTools(deps: ToolDeps & {
+  registerTool: (tool: unknown) => () => void;
+}): void;
+//#endregion
+//#region src/memory/extraction.d.ts
+/**
+ * Automatic extraction after a substantive turn.
+ *
+ * The cost rule is the whole design: ordinary chat must cost nothing, so a free
+ * classifier decides first, and only a turn that produced work reaches the
+ * bounded extractor. Idempotency lives in its own state file keyed by
+ * `sessionId + turnId + policyVersion` — that state is not memory content and is
+ * never injected into a prompt.
+ *
+ * @module memory/extraction
+ */
+/** Bump when the extraction policy changes enough to warrant re-processing. */
+declare const EXTRACTION_POLICY_VERSION = 1;
+/** Free signals that mark a turn as worth inspecting. */
+interface TurnSignals {
+  /** Tool names that ran successfully in this turn. */
+  readonly succeededTools?: readonly string[];
+  /** Whether any file was created or modified. */
+  readonly filesChanged?: boolean;
+  /** Whether the user stated a rule or preference in this turn. */
+  readonly userStatedRule?: boolean;
+  /** Whether the turn produced a deliverable the user can open. */
+  readonly deliveredArtifact?: boolean;
+  /** Whether the turn ended by completing (not cancelled, failed, or blocked). */
+  readonly completed?: boolean;
+  /** Whether the assistant produced any text at all. */
+  readonly producedText?: boolean;
+}
+/**
+ * Decide whether a turn is worth a bounded extraction.
+ *
+ * Deliberately conservative: only a completed turn that changed something, or
+ * one where the user stated a rule, qualifies. A read-only or failed turn costs
+ * nothing.
+ * @param signals - what the turn produced.
+ * @returns true when extraction may run.
+ */
+declare function isSubstantive(signals: TurnSignals): boolean;
+/** One extracted candidate, as the extractor reports it. */
+interface MemoryCandidate {
+  readonly scope: 'user' | 'machine' | 'project' | 'cold';
+  readonly section: string;
+  readonly text: string;
+  readonly confidence: number;
+  /** For a correction: the existing text this replaces. */
+  readonly supersedes?: string;
+  /** For cold memory: what kind of fact this is. */
+  readonly kind?: string;
+}
+/** State of one extraction attempt. */
+type ExtractionState = 'pending' | 'succeeded' | 'empty' | 'failed';
+/** Persisted record for one turn. */
+interface ExtractionRecord {
+  readonly state: ExtractionState;
+  readonly at: string;
+  readonly written?: number;
+  readonly reason?: string;
+}
+/** The idempotency key for one turn. */
+declare function extractionKey(sessionId: string, turnId: number | string, policyVersion?: number): string;
+/**
+ * The persisted extraction ledger.
+ *
+ * Every write re-reads the file first and replaces it atomically enough for the
+ * plugin's single-writer usage; a corrupt file resets to empty state so a bad
+ * ledger can never block future extractions permanently.
+ */
+declare class ExtractionLedger {
+  #private;
+  constructor(path: string);
+  /** Absolute path of the ledger file. */
+  get path(): string;
+  /**
+   * Look up one turn.
+   * @param key - the idempotency key.
+   * @returns the record, or undefined when never attempted.
+   */
+  get(key: string): Promise<ExtractionRecord | undefined>;
+  /**
+   * Decide whether this turn still needs work.
+   *
+   * `pending` is retried; `succeeded` and `empty` are terminal, so a repeated
+   * notification cannot extract the same turn twice.
+   * @param key - the idempotency key.
+   * @returns true when the extractor should run.
+   */
+  shouldRun(key: string): Promise<boolean>;
+  /**
+   * Record the outcome of one attempt.
+   * @param key - the idempotency key.
+   * @param record - the outcome.
+   */
+  record(key: string, record: ExtractionRecord): Promise<void>;
+  /**
+   * Drop the in-memory copy so the next read sees external edits.
+   */
+  invalidate(): void;
+}
+/** The bounded extractor's model port. */
+interface ExtractorModel {
+  /**
+   * Ask the model for candidates.
+   * @param input - bounded turn evidence.
+   * @returns the raw JSON reply.
+   */
+  complete(input: {
+    system: string;
+    user: string;
+    maxTokens: number;
+    signal?: AbortSignal;
+  }): Promise<string>;
+}
+/** What the extractor receives about one turn. */
+interface TurnEvidence {
+  readonly sessionId: string;
+  readonly turnId: number | string;
+  readonly cwd: string;
+  readonly projectRoot: string;
+  readonly machine: string;
+  /** The user's own words for this turn, bounded by the caller. */
+  readonly userText: string;
+  /** The assistant's final answer, bounded by the caller. */
+  readonly assistantText: string;
+  /** Short summaries of tool results that produced work. */
+  readonly toolDigest: readonly string[];
+  /** Existing user/project memory, so the extractor does not duplicate it. */
+  readonly existingMemory: string;
+}
+/**
+ * Parse the extractor's reply into candidates.
+ *
+ * A model that answers with prose or a broken object yields no candidates
+ * rather than an exception: extraction failure must never reach the user.
+ * @param reply - raw model output.
+ * @returns the candidates it could read.
+ */
+declare function parseCandidates(reply: string): MemoryCandidate[];
+/** Outcome of one extraction run. */
+interface ExtractionOutcome {
+  readonly state: ExtractionState;
+  readonly written: number;
+  readonly detail?: string;
+}
+/** Everything the runner needs. */
+interface ExtractionRunnerDeps {
+  readonly ledger: ExtractionLedger;
+  readonly model: ExtractorModel;
+  readonly apply: (candidate: MemoryCandidate, evidence: TurnEvidence) => Promise<void>;
+  readonly readExisting: (evidence: Pick<TurnEvidence, 'projectRoot' | 'machine'>) => Promise<string>;
+  readonly logger: {
+    warn(message: string): void;
+  };
+  /** Maximum candidates applied per turn, so one reply cannot flood memory. */
+  readonly maxCandidates?: number;
+}
+/**
+ * Run one bounded extraction for a turn, at most once per key.
+ */
+declare class ExtractionRunner {
+  #private;
+  constructor(deps: ExtractionRunnerDeps);
+  /**
+   * Extract from one turn.
+   * @param evidence - bounded turn evidence.
+   * @param signal - cancellation from the owning turn.
+   * @returns the outcome; already-processed turns report their earlier state.
+   */
+  run(evidence: TurnEvidence, signal?: AbortSignal): Promise<ExtractionOutcome>;
+}
+/**
+ * Compose the ledger path inside the user memory root.
+ * @param userRoot - the user memory root.
+ * @returns the ledger file path.
+ */
+declare function extractionLedgerPath(userRoot: string): string;
+//#endregion
+//#region src/memory/llm-extractor.d.ts
+/**
+ * The model route this adapter calls.
+ *
+ * Declared locally rather than imported from `@deepseek-ai/dsh-agent`: pulling
+ * that package's types into this program also pulls
+ * `@deepseek-ai/dsh-session-projection`, whose `declare module` augmentation of
+ * Cordis `Context` collides with the ambient declaration the #116 suite makes.
+ * Only these three fields are read, so the local shape is the honest one.
+ */
+interface ExtractionRoute {
+  readonly provider: string;
+  readonly model: string;
+  readonly reasoningEffort?: string | undefined;
+}
+/** Purpose stamped on extraction requests so adapters can mark them as auxiliary. */
+declare const EXTRACTION_PURPOSE = "dsh-memory-extraction";
+/** The slice of the LLM service this adapter uses. */
+interface LlmStreamLike {
+  stream(options: {
+    provider: string;
+    model: string;
+    messages: readonly {
+      role: 'user';
+      content: readonly {
+        type: 'text';
+        text: string;
+      }[];
+    }[];
+    system?: string;
+    maxTokens?: number;
+    purpose?: string;
+    signal?: AbortSignal;
+  }): AsyncIterable<{
+    type: string;
+    text?: string;
+  }>;
+}
+/** Options for {@link LlmExtractor}. */
+interface LlmExtractorOptions {
+  /** The service, read through the Agent's own scoped context. */
+  readonly llm: LlmStreamLike;
+  /**
+   * The route to call. A cancelled or unselected session yields `undefined`,
+   * and the extractor then declines rather than guessing a provider.
+   */
+  readonly selection: () => Readonly<ExtractionRoute> | undefined;
+  /** Hard output cap; a runaway reply must not become a long bill. */
+  readonly maxTokens?: number;
+}
+/**
+ * An {@link ExtractorModel} backed by the real LLM runtime.
+ */
+declare class LlmExtractor implements ExtractorModel {
+  #private;
+  constructor(options: LlmExtractorOptions);
+  /**
+   * Ask the model, returning only its text.
+   * @param input - system prompt, user prompt, and cancellation.
+   * @returns concatenated text deltas.
+   * @throws when there is no route to call.
+   */
+  complete(input: {
+    system: string;
+    user: string;
+    maxTokens: number;
+    signal?: AbortSignal;
+  }): Promise<string>;
+}
+//#endregion
+//#region src/memory/status-path.d.ts
+/**
+ * Node-free contract shared by the memory Host route and its browser card.
+ *
+ * The two halves are built independently, so the path and the document shape
+ * live in one literal place: a shared expression is one build-config drift away
+ * from the card asking a route the host never mounted.
+ *
+ * @module memory/status-path
+ */
+/** Plugin-owned read/write endpoint behind the memory card. */
+declare const MEMORY_STATUS_PATH = "/plugins/dsh-workbuddy-connect/memory";
+/**
+ * The header the route authenticates a write with.
+ *
+ * Named here because both halves need the same literal: the route reads it and
+ * the card must send it. A card that saved without it was refused with `403
+ * invalid-memory-key`, which reads like the Hindsight endpoint failing while
+ * nothing ever left the browser.
+ */
+declare const MEMORY_KEY_HEADER = "X-WorkBuddy-Probe-Key";
+/**
+ * Headers for one write to {@link MEMORY_STATUS_PATH}.
+ *
+ * The key is minted per process and handed out only by the read, so a save
+ * that never read the document has nothing to send — that is a refusal from
+ * this side, not a remote failure.
+ * @param key - the key from the status document, absent before the first read.
+ * @returns the headers to send.
+ */
+declare function memoryWriteHeaders(key: string | undefined): Record<string, string>;
+/** The four switches, as the card and the route both name them. */
+type MemoryCardField = 'enabled' | 'hotMemoryEnabled' | 'coldMemoryEnabled' | 'autoExtractionEnabled';
+/** The configured state the card renders. */
+interface MemoryCardConfig {
+  enabled: boolean;
+  hotMemoryEnabled: boolean;
+  coldMemoryEnabled: boolean;
+  autoExtractionEnabled: boolean;
+  /** Hindsight base URL, absent until the user sets one. */
+  hindsightUrl?: string;
+  /** Hindsight bank id in effect. */
+  hindsightBankId?: string;
+  /** Machine name recorded with machine-scoped facts. */
+  machine?: string;
+}
+/** The files the memory row is actually writing to. */
+interface MemoryCardPaths {
+  /** `<DSH home>/memory` — user and machine scopes live here. */
+  userMemory: string;
+  /** `<project>/.dsh/memory`, absent when the session's directory has no project. */
+  projectMemory?: string;
+  /**
+   * Whether Git would commit the project memory directory. `undefined` means
+   * "not a Git work tree here", which is not a warning.
+   */
+  projectUntracked?: boolean;
+}
+/** The document the card renders. */
+interface MemoryCardStatus {
+  config: MemoryCardConfig;
+  paths: MemoryCardPaths;
+  /** How many turns the extraction ledger has met, for the "is it working" line. */
+  extractionCount: number;
+  /** Whether this profile lets the plugin persist configuration at all. */
+  canSave: boolean;
+}
+/** One write the card can request. */
+type MemoryCardUpdate = Partial<Record<MemoryCardField, boolean>> | {
+  hindsightUrl: string;
+  hindsightBankId: string;
+};
+/** Result of one write. */
+interface MemoryCardSaveResult {
+  saved: boolean;
+  /** Why the write was refused, shown to the user verbatim. */
+  detail?: string;
+}
+/**
+ * Whether a value is the write the card may send.
+ *
+ * Kept on the shared module rather than duplicated per half: the browser uses
+ * it to refuse to send nonsense, and the route uses it to refuse to trust what
+ * arrived.
+ * @param value - parsed request body.
+ * @returns true when the body is one recognised update.
+ */
+declare function isMemoryCardUpdate(value: unknown): value is MemoryCardUpdate;
+//#endregion
+//#region src/memory/plugin.d.ts
+/** Stable Cordis plugin name for the memory row. */
+declare const name = "memory-orchestrator";
+/** A logger shaped like the Cordis one, narrowed to what this plugin uses. */
+interface MemoryLogger {
+  warn(message: string): void;
+  info(message: string): void;
+}
+/** Plugin configuration. Cold memory stays off until a user configures it. */
+interface Config {
+  /** Whether the memory row runs at all. */
+  enabled?: boolean;
+  /** Whether a new or resumed Agent receives hot memory automatically. */
+  hotMemoryEnabled?: boolean;
+  /**
+   * Whether cold memory is available. Off by default: an upgrade must never
+   * start sending conversation content to a remote service implicitly.
+   */
+  coldMemoryEnabled?: boolean;
+  /** Whether a substantive completed turn triggers one bounded extraction. */
+  autoExtractionEnabled?: boolean;
+  /** Whether an explicit history request triggers recall automatically. */
+  autoRecallEnabled?: boolean;
+  /** Character budget for user hot memory. */
+  userCharLimit?: number;
+  /** Character budget for project hot memory. */
+  projectCharLimit?: number;
+  /** Hindsight base URL; required before cold memory works. */
+  hindsightUrl?: string;
+  /** Hindsight bank id; the shared `coding` bank by long-standing user policy. */
+  hindsightBankId?: string;
+  /** Machine name recorded with machine-specific facts. */
+  machine?: string;
+}
+/**
+ * Schema mirroring {@link Config}.
+ *
+ * The name is load-bearing: the loader validates a row's `config` against the
+ * plugin's exported `Config` and nothing else. Under any other name the schema
+ * is never applied, `apply()` receives `undefined`, and the row fails at its
+ * first field read. `ConfigSchema` stays exported as the same object for
+ * existing callers.
+ */
+declare const Config: z<Config>;
+/** Back-compat alias: both names are the same schema object. */
+declare const ConfigSchema: z<Config>;
+/**
+ * The card's configuration document, from the config this row is running under.
+ * @param config - resolved plugin configuration.
+ * @returns what the card renders.
+ */
+declare function cardConfig(config: Config): MemoryCardConfig;
+/**
+ * The files the row writes, for the card's "where is this going" lines.
+ * @param env - environment carrying `DSH_HOME`.
+ * @param cwd - the directory the memory row's host process is working in.
+ * @returns both roots, and whether Git would commit the project one.
+ */
+declare function cardPaths(env: NodeJS.ProcessEnv, cwd?: string): MemoryCardPaths;
+/**
+ * Count the turns the extraction ledger has recorded.
+ *
+ * A missing ledger is zero — the ordinary state before the first extraction —
+ * and an unreadable one is also zero: the card's line says "none yet", which is
+ * true enough, and a broken state file must not blank the whole card.
+ * @param userRoot - the user memory root.
+ * @returns how many turns are recorded.
+ */
+declare function countExtractions(userRoot: string): Promise<number>;
+/**
+ * Persist one configuration change through DSH's own config editor.
+ *
+ * The profile patch belongs to the user, so this never edits it directly: the
+ * editor keeps the rest of the file, validates the candidate, serializes the
+ * write against other profile changes, and applies it through the normal Loader
+ * path. A rejection comes back as a reason the card shows, never as a silent
+ * success.
+ * @param ctx - the memory row's context.
+ * @param update - the fields to change.
+ * @returns `undefined` on success, or why the write was refused.
+ */
+declare function saveCardConfig(ctx: Context, update: MemoryCardUpdate): Promise<string | undefined>;
+/**
+ * Cordis entry point.
+ * @param ctx - the plugin context.
+ * @param config - resolved plugin configuration.
+ */
+declare function apply(ctx: Context, config: Config): void;
+/**
+ * The slice of a Session this module reads.
+ *
+ * DSH's `Session` has no `events` array: the committed log is read through
+ * `snapshotEvents()`, and every event keeps its payload under `data`. Both
+ * facts matter here — reading a non-existent array silently yields an empty
+ * turn, and an empty turn is never substantive, so automatic extraction would
+ * never run.
+ */
+interface TurnCollectorSession {
+  readonly header: {
+    readonly cwd?: string;
+  };
+  snapshotEvents: () => readonly unknown[];
+}
+/** The slice of an Agent this module reads while collecting a turn. */
+interface TurnCollectorAgent {
+  readonly session: TurnCollectorSession;
+}
+/**
+ * Collect what one closing turn actually produced.
+ *
+ * The signal set is derived from the session log rather than from model
+ * self-report: a turn "did work" when its successful tool calls include a
+ * writer, or when the user stated a rule that the caller already flagged.
+ *
+ * A `tool/result` carries no tool name of its own — it names a `callId` that
+ * the matching `tool/call` declared — so the call ids are collected in the
+ * same pass. A result whose call event predates the snapshot is left unnamed
+ * rather than guessed: an unnamed tool would be neither a writer nor
+ * evidence of work.
+ * @param agent - the closing Agent.
+ * @param turn - the turn number about to close.
+ * @returns signals plus the bounded evidence the extractor needs.
+ */
+declare function collectTurn(agent: TurnCollectorAgent, turn: number): Promise<{
+  signals: TurnSignals;
+  evidence: Omit<TurnEvidence, 'sessionId' | 'turnId'>;
+}>;
+//#endregion
+//#region src/memory/status-route.d.ts
+/** Mint the per-process control key. */
+declare function createMemoryKey(): string;
+/** What the route needs from the memory row. */
+interface MemoryStatusRouteOptions {
+  /** The configuration this row is running under, read live. */
+  config: () => MemoryCardConfig;
+  /** The files the row writes to, resolved for the current process. */
+  paths: () => MemoryCardPaths;
+  /** Turns the extraction ledger has recorded, or `undefined` when unreadable. */
+  extractionCount: () => Promise<number>;
+  /**
+   * Persist a partial configuration. Resolves to `undefined` on success, or a
+   * short reason the card shows verbatim. Absent when this profile cannot
+   * persist plugin configuration at all.
+   */
+  save?: ((update: MemoryCardUpdate) => Promise<string | undefined>) | undefined;
+}
+/**
+ * The route's handler, extracted so tests can mount it on a bare server with
+ * a known key.
+ * @param deps - row state and the save port.
+ * @param key - the per-process control key.
+ * @param options - `requireKey` is false for the read-only GET.
+ * @returns the Node request handler.
+ */
+declare function memoryStatusHandler(deps: MemoryStatusRouteOptions, key: string): (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+/**
+ * Mount the memory route on an optional webServer context.
+ * @param ctx - the webServer-carrying context.
+ * @param deps - row state and the save port.
+ * @param key - the per-process control key.
+ */
+declare function registerMemoryStatusRoute(ctx: Context, deps: MemoryStatusRouteOptions, key: string): void;
+//#endregion
+//#region src/memory/project-identity.d.ts
+/**
+ * Locating the project a session belongs to, and telling the user when the
+ * project's memory directory is not excluded from version control.
+ *
+ * Project memory lives inside the project, so this module carries the cost of
+ * that choice: a subdirectory must resolve upward to one root, a linked
+ * worktree must agree with its main checkout, and the result must never be the
+ * `.dsh` directory itself.
+ *
+ * @module memory/project-identity
+ */
+/** Directory under the project root holding its memory. */
+declare const PROJECT_MEMORY_DIR: string;
+/**
+ * Resolve the root that owns project memory for a working directory.
+ *
+ * Inside a Git repository this is the main working tree, so a subdirectory and
+ * a linked worktree both resolve to one project. Outside Git it is the
+ * directory itself.
+ * @param cwd - the session's working directory.
+ * @returns the canonical project root.
+ */
+declare function resolveProjectRoot(cwd: string): string;
+/**
+ * Ask Git whether a path is excluded from version control.
+ *
+ * Uses the caller's own Git configuration, so `.gitignore`, `.git/info/exclude`,
+ * and a global excludes file all count.
+ * @param path - the path to test; need not exist.
+ * @param cwd - a directory inside the repository.
+ * @returns true when Git would ignore the path, false otherwise.
+ */
+declare function isGitIgnored(path: string, cwd: string): boolean;
+/**
+ * Whether the directory is inside a Git working tree at all.
+ * @param cwd - directory to test.
+ * @returns true inside a work tree.
+ */
+declare function isInsideGitWorkTree(cwd: string): boolean;
+/**
+ * Compose the actionable hint shown when project memory is untracked.
+ * @param memoryDir - absolute memory directory.
+ * @returns one line the user can act on.
+ */
+declare function ignoreHint(memoryDir: string): string;
+//#endregion
+//#region src/memory/hindsight-adapter.d.ts
+/** Budget levels the service accepts. */
+type RecallBudget = 'low' | 'mid' | 'high';
+/** Options for {@link HindsightAdapter}. */
+interface HindsightAdapterOptions {
+  /** Service base URL, without a trailing slash. */
+  readonly baseUrl: string;
+  /** Knowledge bank id. */
+  readonly bankId: string;
+  /** Optional bearer token; never logged. */
+  readonly token?: string | undefined;
+  /** Machine name attached to facts that differ per machine. */
+  readonly machine?: string | undefined;
+  /** Stable project key attached to project facts. */
+  readonly projectId?: string | undefined;
+  /** Per-request timeout. */
+  readonly timeoutMs?: number;
+  /** Injected fetch, for tests. */
+  readonly fetch?: typeof fetch;
+}
+/** A tag leaf that must match every listed tag. */
+interface TagLeaf {
+  readonly tags: readonly string[];
+  readonly match: 'all_strict';
+}
+/** The compound filter the service accepts for a scope union. */
+interface TagGroup {
+  readonly or: readonly TagLeaf[];
+}
+/**
+ * Build the tag set written with every cold fact.
+ *
+ * `source:dsh` distinguishes this writer from other clients sharing the bank,
+ * and a fact only claims a machine or project tag when it genuinely has one.
+ * @param input - the fact being written.
+ * @param adapter - defaults from configuration.
+ * @returns the tags to attach.
+ */
+declare function coldTags(input: {
+  scope: string;
+  kind: string;
+  machine?: string | undefined;
+}, adapter: {
+  machine?: string | undefined;
+  projectId?: string | undefined;
+}): string[];
+/**
+ * Compose the recall tag filter for one query.
+ *
+ * Scope union is required in this architecture — a user fact is always allowed
+ * in addition to project facts — and `tags` alone cannot express it.
+ * @param options - project/machine identity and whether other projects are allowed.
+ * @returns the compound filter, or undefined when nothing constrains the query.
+ */
+declare function recallTagGroups(options: {
+  projectId?: string | undefined;
+  machine?: string | undefined;
+  includeOtherProjects?: boolean | undefined;
+}): TagGroup[] | undefined;
+/**
+ * The Hindsight-backed cold-memory port.
+ */
+declare class HindsightAdapter implements ColdMemoryPort {
+  #private;
+  constructor(options: HindsightAdapterOptions);
+  /**
+   * Recall cold facts for the current project and machine.
+   * @param input - query, budget, and scope switches.
+   * @returns deduplicated hits.
+   */
+  recall(input: {
+    query: string;
+    includeOtherProjects?: boolean;
+    budget: RecallBudget;
+    maxTokens: number;
+  }): Promise<readonly ColdMemoryHit[]>;
+  /**
+   * Submit one fact for extraction and storage.
+   * @param input - the fact, its scope, and an optional evidence line.
+   * @returns whether the service accepted the submission.
+   */
+  retain(input: {
+    text: string;
+    scope: string;
+    kind: string;
+    machine?: string;
+    evidence?: string;
+  }): Promise<{
+    accepted: boolean;
+    detail: string;
+  }>;
+}
+//#endregion
+//#region src/memory/session-history.d.ts
+/** The slice of `ctx.sessionQuery` this adapter uses. */
+interface SessionQueryLike {
+  searchSessions(request: {
+    query: string;
+    limit?: number;
+  }): Promise<{
+    items: readonly {
+      header: {
+        id: string;
+        createdAt: number;
+      };
+      bestMatch: {
+        snippet: string;
+      };
+    }[];
+  }>;
+  readEvent(request: {
+    sessionId: string;
+    seq: number;
+    before?: number;
+    after?: number;
+  }): Promise<{
+    events: readonly unknown[];
+    target: unknown;
+  }>;
+  filterEvents?(sessionId: string, filters: readonly unknown[]): Promise<readonly {
+    seq: number;
+    type: string;
+  }[]>;
+  listSessions?(): Promise<readonly {
+    header: {
+      id: string;
+      createdAt: number;
+      cwd?: string;
+    };
+  }[]>;
+}
+/** Options for {@link SessionHistoryAdapter}. */
+interface SessionHistoryOptions {
+  /** Maximum excerpt characters relayed per hit. */
+  readonly excerptLimit?: number;
+  /** Maximum events relayed per window read. */
+  readonly windowLimit?: number;
+}
+/**
+ * Read the serialized text of an arbitrary session event.
+ *
+ * Session events carry message content in several shapes; this walks the value
+ * defensively and returns whatever readable text it finds, bounded by `limit`.
+ * @param event - one event.
+ * @param limit - maximum characters.
+ * @returns readable text, or an empty string.
+ */
+declare function eventText(event: unknown, limit: number): string;
+/**
+ * The DSH-backed history port.
+ */
+declare class SessionHistoryAdapter implements HistoryPort {
+  #private;
+  constructor(query: SessionQueryLike, options?: SessionHistoryOptions);
+  /**
+   * Find the sessions that mention a query.
+   * @param input - query and page size.
+   * @returns bounded session hits.
+   */
+  search(input: {
+    query: string;
+    limit: number;
+  }): Promise<{
+    sessionId: string;
+    createdAt: string;
+    excerpt: string;
+  }[]>;
+  /**
+   * Read a bounded window of one session around an event.
+   * @param input - session, target seq, and window size.
+   * @returns the events found, with readable text.
+   */
+  read(input: {
+    sessionId: string;
+    before: number;
+    after: number;
+  }): Promise<{
+    seq: number;
+    type: string;
+    text: string;
+  }[]>;
+}
+//#endregion
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, SessionHistoryAdapter, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, ignoreHint, isGitIgnored, isInsideGitWorkTree, isMemoryCardUpdate, isSubstantive, memoryFilePathFor, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderMemoryDocument, resolveProjectRoot, saveCardConfig, sessionSearchTool, supersedeEntry, visibleText };

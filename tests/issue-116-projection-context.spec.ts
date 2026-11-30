@@ -7,16 +7,24 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import * as WorkBuddy from '../src/index.ts'
 
 /**
- * `sessionProjections` is a host service (dsh-session-projection), not part of
- * the cordis core types this package depends on. Declaring it here keeps the
- * test type-honest instead of scattering `as never` casts: the only shape this
- * suite relies on is a `register()` the consumer calls.
+ * `sessionProjections` is a host service (dsh-session-projection). This package
+ * reaches it through `@deepseek-ai/dsh-agent`, whose own `declare module`
+ * augmentation already types `Context.sessionProjections` as the real
+ * `SessionProjectionRegistry`.
+ *
+ * This file used to declare a narrower stand-in:
+ *
+ *   declare module '@deepseek-ai/cordis' {
+ *     interface Context { sessionProjections: { register(unit: {key: string}): void } }
+ *   }
+ *
+ * That was written when nothing in the program reached dsh-agent, so the service
+ * was genuinely undeclared. Once the memory orchestrator imported dsh-agent's
+ * types, BOTH declarations became visible and TypeScript rejected the mismatch
+ * (TS2717). The real declaration is now the only one — the doubles below are
+ * cast to it when provided, which keeps the suite honest instead of papering
+ * over the shape with a competing augmentation.
  */
-declare module '@deepseek-ai/cordis' {
-  interface Context {
-    sessionProjections: { register(unit: { key: string }): void }
-  }
-}
 
 /**
  * Issue #116, phase-1 evidence — *scoped negatively*, with real fiber identity.
@@ -126,7 +134,13 @@ async function injectConsumer(parent: Context): Promise<Consumer> {
   let scoped: Context | undefined
   let registrations = 0
   const returned = parent.inject(['sessionProjections'], (scopedCtx) => {
-    scopedCtx.sessionProjections.register({ key: 'modelSelection' })
+    // The suite only needs "the service resolves on this fiber", not a real
+    // projection unit: the double in `boot()`/the controls is a bare
+    // `register()`, and the real signature (a full ProjectionDefinition plus a
+    // wire view) would say nothing more about fiber liveness. The registration
+    // is therefore driven through the shape the double actually offers.
+    (scopedCtx.sessionProjections as unknown as { register(unit: { key: string }): void })
+      .register({ key: 'modelSelection' })
     registrations += 1
     scoped = scopedCtx
   })

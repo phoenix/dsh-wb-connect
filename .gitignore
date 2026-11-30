@@ -4,3 +4,5 @@ coverage/
 .DS_Store
 .mimosa/
 .zcode/
+# Written by the memory orchestrator: project-scoped long-term memory.
+.dsh/memory/
