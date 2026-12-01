@@ -824,6 +824,57 @@ function readEvents(session: TurnCollectorSession): readonly unknown[] {
 }
 
 /**
+ * The `source.kind` a real user message carries.
+ *
+ * Everything else on the surface is an injection: `agent-instructions`,
+ * `runtime-context`, `skill-catalog`, `time-context`, `dsh-memory`, and one
+ * `plugin:<id>` per contributing plugin. A `compact-checkpoint` is a summary of
+ * text the user already wrote, so counting it as fresh input would file the
+ * same words twice.
+ */
+const HUMAN_SOURCE_KIND = 'user'
+
+/**
+ * Whether a `user/message` event is something the user actually typed.
+ *
+ * An absent `source` counts as human. Every injection DSH writes declares its
+ * kind — that declaration is how the surface distinguishes it — so a message
+ * with none is the plain shape of a user turn. Deciding the other way would
+ * drop the user's own words, which is the more expensive mistake.
+ * @param data - the event's `data` payload.
+ * @returns true for a real user turn, false for a declared injection.
+ */
+function isHumanMessage(data: Record<string, unknown>): boolean {
+  const message = data['message'] as { source?: { kind?: string } } | undefined
+  const source = message?.source ?? (data['source'] as { kind?: string } | undefined)
+  if (source === undefined) return true
+  return source.kind === HUMAN_SOURCE_KIND
+}
+
+/**
+ * The position where the closing turn begins.
+ *
+ * `user/message` events carry no `turn` field — only `assistant/message`,
+ * `tool/call` and `tool/result` do — so filtering user text by `data.turn`
+ * silently matched nothing and every extraction re-read the whole conversation
+ * from its first word. `turn/start` does carry the number, which makes it the
+ * one reliable boundary in the log.
+ * @param events - the committed events, oldest first.
+ * @param turn - the turn being closed.
+ * @returns the `turn/start` position, or undefined when the log has no marker.
+ */
+function turnStartPosition(events: readonly unknown[], turn: number): number | undefined {
+  let position: number | undefined
+  for (let index = 0; index < events.length; index += 1) {
+    const raw = events[index]
+    if (typeof raw !== 'object' || raw === null) continue
+    const event = raw as { type?: string; data?: { turn?: unknown } }
+    if (event.type === 'turn/start' && event.data?.turn === turn) position = index
+  }
+  return position
+}
+
+/**
  * Collect what one closing turn actually produced.
  *
  * The signal set is derived from the session log rather than from model
@@ -850,15 +901,27 @@ export async function collectTurn(
   const succeededTools: string[] = []
   /** Tool name per call id, from the `tool/call` events of this turn. */
   const callNames = new Map<string, string>()
+  // The boundary, not `data.turn`, decides what "this turn" means for user
+  // text. When the marker is missing the whole log is read, because dropping
+  // the user's own words is worse than reading a wider window: the signals
+  // still come from turn-tagged events, so a wider window cannot inflate them.
+  const boundary = turnStartPosition(events, turn)
 
-  for (const raw of events) {
+  for (let index = 0; index < events.length; index += 1) {
+    const raw = events[index]
     if (typeof raw !== 'object' || raw === null) continue
     const event = raw as { type?: string; data?: Record<string, unknown> }
     const data = event.data
     if (data === undefined) continue
     if (typeof data['turn'] === 'number' && data['turn'] !== turn) continue
     const message = data['message'] as { content?: unknown; toolCallId?: string; isError?: boolean } | undefined
-    if (event.type === 'user/message') userParts.push(textOf(message?.content ?? data['content']))
+    if (event.type === 'user/message') {
+      // Only the user's own words: injections would otherwise fill the bounded
+      // window and push the real request out of it.
+      if ((boundary === undefined || index >= boundary) && isHumanMessage(data)) {
+        userParts.push(textOf(message?.content ?? data['content']))
+      }
+    }
     if (event.type === 'assistant/message') assistantParts.push(textOf(message?.content))
     if (event.type === 'tool/call') {
       const callId = data['callId']
@@ -877,11 +940,17 @@ export async function collectTurn(
   }
 
   const filesChanged = succeededTools.some(tool => WRITE_TOOLS.has(tool))
+  const userText = userParts.join('\n')
   const cwd = agent.session.header.cwd ?? process.cwd()
   return {
     signals: {
       succeededTools,
       filesChanged,
+      // The user restating a standing rule is cheap, free evidence that this
+      // turn is worth a look even when nothing was written. Matching whole
+      // sentences keeps it quiet: concatenated fragments would hit words like
+      // "都" that appear in ordinary requests.
+      userStatedRule: STATED_RULE.some(marker => userText.includes(marker)),
       producedText: assistantParts.join('').trim() !== '',
       completed: true,
     },
@@ -889,13 +958,31 @@ export async function collectTurn(
       cwd,
       projectRoot: resolveProjectRoot(cwd),
       machine: readMachineName(process.env, hostname()),
-      userText: userParts.join('\n').slice(0, EVIDENCE_LIMITS.userText),
+      userText: userText.slice(0, EVIDENCE_LIMITS.userText),
       assistantText: assistantParts.join('\n').slice(0, EVIDENCE_LIMITS.assistantText),
       toolDigest: toolDigest.slice(0, 40),
       existingMemory: '',
     },
   }
 }
+
+/**
+ * Phrases in which a user restates a rule rather than asks for work.
+ *
+ * Deliberately whole sentences and unambiguous markers only: this signal buys
+ * an extraction call, so a false positive spends money on ordinary chat.
+ */
+const STATED_RULE: readonly string[] = [
+  '记住',
+  '以后都',
+  '今后都',
+  '一律',
+  '每次都',
+  '不要再',
+  '不准',
+  '禁止',
+  '永远不',
+]
 
 /**
  * Read the plain text of any message content shape.

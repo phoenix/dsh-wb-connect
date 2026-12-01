@@ -144,3 +144,131 @@ describe('collectTurn reads the real session log', () => {
     expect(signals.succeededTools).toEqual([])
   })
 })
+
+/**
+ * A `user/message` carries no `turn` field — only `assistant/message`,
+ * `tool/call` and `tool/result` do. Filtering user text by `data.turn`
+ * therefore matched nothing, and every extraction re-read the whole
+ * conversation from its first word, so a long session was always summarized
+ * from its oldest turns. The tests below pin the two things that make the
+ * window correct: `turn/start` as the boundary, and `source.kind` as the test
+ * for whether a message is the user's own.
+ */
+describe('collectTurn bounds the window to the closing turn', () => {
+  it('reads only the user text after this turn started', async () => {
+    const events: Event[] = [
+      { type: 'turn/start', seq: 0, data: { turn: 1 } },
+      {
+        type: 'user/message',
+        seq: 1,
+        data: { role: 'user', content: textBlocks('第一轮的旧要求'), source: { kind: 'user' } },
+      },
+      { type: 'assistant/message', seq: 2, data: { turn: 1, step: 0, message: { role: 'assistant', content: textBlocks('好') }, stream: [] } },
+      { type: 'turn/start', seq: 3, data: { turn: 2 } },
+      {
+        type: 'user/message',
+        seq: 4,
+        data: { role: 'user', content: textBlocks('第二轮的新要求'), source: { kind: 'user' } },
+      },
+      { type: 'assistant/message', seq: 5, data: { turn: 2, step: 0, message: { role: 'assistant', content: textBlocks('收到') }, stream: [] } },
+    ]
+
+    const { evidence } = await collectTurn(agentWith(events), 2)
+    expect(evidence.userText).toContain('第二轮的新要求')
+    expect(evidence.userText).not.toContain('第一轮的旧要求')
+  })
+
+  it('excludes every injected message, so the user request is not pushed out of the window', async () => {
+    // The shape that broke this: one huge injection sits between the user's
+    // words and the 2000-character cut, and the real request is lost.
+    const events: Event[] = [
+      { type: 'turn/start', seq: 0, data: { turn: 1 } },
+      {
+        type: 'user/message',
+        seq: 1,
+        data: { role: 'user', content: textBlocks('记住：这个项目只用 pnpm'), source: { kind: 'user' } },
+      },
+      {
+        type: 'user/message',
+        seq: 2,
+        data: { role: 'user', content: textBlocks('I'.repeat(3000)), source: { kind: 'agent-instructions' } },
+      },
+      {
+        type: 'user/message',
+        seq: 3,
+        data: { role: 'user', content: textBlocks('M'.repeat(4000)), source: { kind: 'dsh-memory', form: 'snapshot' } },
+      },
+      {
+        type: 'user/message',
+        seq: 4,
+        data: { role: 'user', content: textBlocks('S'.repeat(6000)), source: { kind: 'skill-catalog', form: 'catalog' } },
+      },
+      { type: 'assistant/message', seq: 5, data: { turn: 1, step: 0, message: { role: 'assistant', content: textBlocks('好') }, stream: [] } },
+    ]
+
+    const { evidence } = await collectTurn(agentWith(events), 1)
+    expect(evidence.userText).toBe('记住：这个项目只用 pnpm')
+  })
+
+  it('does not treat a compaction checkpoint as fresh user input', async () => {
+    const events: Event[] = [
+      { type: 'turn/start', seq: 0, data: { turn: 1 } },
+      {
+        type: 'user/message',
+        seq: 1,
+        data: { role: 'user', content: textBlocks('压缩摘要里的旧话'), source: { kind: 'compact-checkpoint' } },
+      },
+      {
+        type: 'user/message',
+        seq: 2,
+        data: { role: 'user', content: textBlocks('压缩后我说的话'), source: { kind: 'user' } },
+      },
+    ]
+
+    const { evidence } = await collectTurn(agentWith(events), 1)
+    expect(evidence.userText).toBe('压缩后我说的话')
+  })
+
+  it('keeps the user text when the log carries no turn marker', async () => {
+    // Losing the user's own words is worse than reading a wider window, and
+    // the signals still come from turn-tagged events, so they cannot inflate.
+    const events: Event[] = [
+      {
+        type: 'user/message',
+        seq: 0,
+        data: { role: 'user', content: textBlocks('没有 turn/start 也要读到'), source: { kind: 'user' } },
+      },
+    ]
+
+    const { evidence } = await collectTurn(agentWith(events), 1)
+    expect(evidence.userText).toContain('没有 turn/start 也要读到')
+  })
+
+  it('flags a turn where the user restated a standing rule, so a read-only turn still extracts', async () => {
+    const events: Event[] = [
+      TURN_START,
+      {
+        type: 'user/message',
+        seq: 1,
+        data: { role: 'user', content: textBlocks('以后都用 pnpm，不要用 npm'), source: { kind: 'user' } },
+      },
+    ]
+
+    const { signals } = await collectTurn(agentWith(events), 1)
+    expect(signals.userStatedRule).toBe(true)
+  })
+
+  it('does not flag an ordinary request as a stated rule', async () => {
+    const events: Event[] = [
+      TURN_START,
+      {
+        type: 'user/message',
+        seq: 1,
+        data: { role: 'user', content: textBlocks('这个功能都还没做完，先看看代码'), source: { kind: 'user' } },
+      },
+    ]
+
+    const { signals } = await collectTurn(agentWith(events), 1)
+    expect(signals.userStatedRule).toBe(false)
+  })
+})

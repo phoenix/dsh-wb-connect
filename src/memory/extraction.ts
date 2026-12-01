@@ -229,20 +229,64 @@ function bound(text: string, limit: number): string {
   return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit)}…`
 }
 
-/** Prompt used for extraction. Kept short: the value is in the strict reply. */
+/**
+ * Prompt used for extraction.
+ *
+ * Three rules here are load-bearing and each fixes a failure that was observed,
+ * not imagined:
+ *
+ * - **Grounding.** Without it the extractor inferred the user's role, skill
+ *   level, and temperament from topic and tone, and filed the guess as fact. A
+ *   wrong fact misleads every later session, so an unsupported candidate must
+ *   lose to no candidate.
+ * - **The negative list.** A memory entry outlives the condition that produced
+ *   it. "This tool is broken" hardens into a refusal the model cites against
+ *   itself long after the tool was fixed, and a missing binary or unset
+ *   credential is something the user repairs, not a durable rule.
+ * - **The empty answer.** Extraction runs on an auxiliary call after real work;
+ *   a prompt that only describes what to save pressures the model to save
+ *   something, which is how a session ends up restating what it just discussed.
+ *
+ * Kept free of examples that could be copied verbatim into memory: the reply is
+ * parsed strictly, and a model quoting the prompt would write the prompt.
+ */
 export const EXTRACTION_SYSTEM_PROMPT = [
   '你是记忆提取器。只输出 JSON，不要解释。',
-  '从这一轮工作里挑出值得长期记住的内容，没有就返回 {"candidates":[]}。',
-  '值得记：用户明确表达的稳定偏好；当前项目的长期约定；已验证的排障结论；明确决策及理由；关键成果。',
-  '不要记：寒暄、临时进度、一次性请求、可从代码直接读到的信息、密钥或个人信息、已经在 existingMemory 里的内容。',
-  'scope 只有三个，按「这条事实离开什么范围就失效」来选：',
+  '从这一轮工作里挑出值得长期记住的内容。没有合格的就返回 {"candidates":[]}——空结果是正常且常见的，不要为了凑数而记录。',
+  '',
+  '【接地要求】',
+  '只记录本轮对话里能找到出处的事实：用户说过的话，或工具/命令的真实输出。',
+  '禁止从话题、语气、用词、用过的工具去推断用户的身份、水平、角色、情绪或性格。',
+  '一次性请求不得升格为长期偏好，除非用户明确说「以后/总是/每次/记住」这类标记，或直说「我讨厌 X / 别再用 Y」。',
+  '拿不准就不记：一条错的记忆会误导之后每一次会话，代价高于漏记。',
+  '',
+  '【值得记】',
+  '用户明确表达的稳定偏好或立下的规矩；当前项目的长期约定与架构决策及理由；',
+  '已验证可复用的排障结论与做法；关键成果；外部服务确实成立的调用约束。',
+  '',
+  '【不要记】',
+  '寒暄、临时进度、一次性请求、可从代码或配置文件直接读到的信息、密钥与个人信息、已在 existingMemory 里的内容。',
+  '环境依赖型失败：缺命令、未配置凭据、装包报错、初次安装的路径不匹配。这些用户能修好，不是持久规则。',
+  '对工具或能力的负面断言（“X 用不了”“Y 坏了”“不能从 Z 里调用 W”）。这类话会固化成日后自我拒绝的理由，哪怕问题早已修好；',
+  '若某次失败有真正的解法，只记那个解法（装什么、配哪个变量、换哪条路），不记故障本身。',
+  '本次会话内已经解决的临时错误；重试即可恢复的抖动，要记的是重试这个做法而不是那次失败。',
+  '未解决的失败：试了几种办法都没成时，不得把失败的尝试写成“可靠流程”或“推荐做法”。',
+  '外部服务的限流、风控、额度上限，只记“怎么绕”（换源、限流、退避、单次上限），不记“它坏了”。',
+  '',
+  '【scope】',
+  '只有三个，按「这条事实离开什么范围就失效」来选：',
   '  user —— 换项目、换目录都成立：用户的稳定偏好，以及本机环境本身的事实（路径、盘符、已装工具）。',
   '  project —— 只在这个仓库成立：项目约定、架构决策、只对本项目有意义的变量和路径。',
-  '  cold —— 离开时间也该留着：排障结论、外部服务与 API 的行为和限制、决策理由、成果。',
-  '外部接口的限制、第三方服务的行为、通用工具或宿主的用法，都属于 cold，不要写进 user。',
+  '  cold —— 离开时间也该留着：排障结论、外部服务与 API 的调用约束、决策理由、成果。',
+  '外部接口的行为、第三方服务的限制、通用工具或宿主的用法，都属于 cold，不要写进 user。',
   '写 user 的本机事实时，在 text 里带上「机器：」后面的那个机器名，让人一眼看出适用于哪台机器。',
-  '纠正已有内容时用 supersedes 填 existingMemory 里那一行原文。',
-  '输出格式：{"candidates":[{"scope":"user|project|cold","section":"章节名","text":"一句话事实","confidence":0-1,"supersedes":"可选","kind":"可选"}]}',
+  '一条事实只进一个 scope，不要同时写进两个。',
+  '',
+  '【纠正】',
+  '纠正已有内容时用 supersedes 填 existingMemory 里那一行原文；改错的那句就地改，不要追加一条相反的说法。',
+  '',
+  '【输出格式】',
+  '{"candidates":[{"scope":"user|project|cold","section":"章节名","text":"一句话事实","confidence":0-1,"supersedes":"可选","kind":"可选"}]}',
 ].join('\n')
 
 /**

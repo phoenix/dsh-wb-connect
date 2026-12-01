@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  EXTRACTION_SYSTEM_PROMPT,
   ExtractionLedger,
   ExtractionRunner,
   extractionKey,
@@ -268,5 +269,51 @@ describe('extraction runner', () => {
     const { instance, applied } = runner({ reply: JSON.stringify({ candidates: many }) })
     await instance.run(evidence())
     expect(applied.length).toBeLessThanOrEqual(5)
+  })
+})
+
+/**
+ * The prompt is the whole quality of an extraction: the reply is parsed
+ * strictly, so a rule that is missing here cannot be recovered downstream. Each
+ * assertion below pins a failure that was actually observed, not a preference.
+ */
+describe('extraction prompt', () => {
+  const prompt = EXTRACTION_SYSTEM_PROMPT
+
+  it('demands evidence from this conversation instead of inferring traits', () => {
+    // Without this the extractor filed the user's role, skill level and mood as
+    // facts, inferred from topic and tone alone.
+    expect(prompt).toMatch(/接地|出处/)
+    expect(prompt).toMatch(/推断/)
+  })
+
+  it('allows an empty result and says so plainly', () => {
+    // A prompt that only describes what to save pressures the model to save
+    // something, which is how a turn gets restated into memory.
+    expect(prompt).toContain('{"candidates":[]}')
+    expect(prompt).toMatch(/空结果/)
+  })
+
+  it('refuses environment-dependent failures as durable rules', () => {
+    expect(prompt).toMatch(/环境依赖/)
+    expect(prompt).toMatch(/缺命令|未配置凭据/)
+  })
+
+  it('refuses negative claims about tools, which harden into self-citations', () => {
+    expect(prompt).toMatch(/负面断言/)
+    expect(prompt).toMatch(/自我拒绝|固化成/)
+  })
+
+  it('stores how to work around a third-party limit, not that it is broken', () => {
+    expect(prompt).toMatch(/限流|风控/)
+    expect(prompt).toMatch(/只记“怎么绕”|只记.怎么绕/)
+  })
+
+  it('forbids dressing an unresolved failure up as a reliable procedure', () => {
+    expect(prompt).toMatch(/未解决的失败/)
+  })
+
+  it('keeps one fact in exactly one scope', () => {
+    expect(prompt).toMatch(/只进一个 scope/)
   })
 })
