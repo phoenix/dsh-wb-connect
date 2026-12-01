@@ -342,7 +342,7 @@ export interface Config {
   hindsightUrl?: string
   /** Hindsight bank id; the shared `coding` bank by long-standing user policy. */
   hindsightBankId?: string
-  /** Machine name recorded with machine-specific facts. */
+  /** Machine name tagged onto cold facts so recall can stay per-machine. */
   machine?: string
 }
 
@@ -365,7 +365,7 @@ export const Config = z.object({
   projectCharLimit: z.number().default(DEFAULT_PROJECT_CHAR_LIMIT).description('项目热记忆字符上限'),
   hindsightUrl: z.string().description('Hindsight 服务地址'),
   hindsightBankId: z.string().description('Hindsight bank 名称'),
-  machine: z.string().description('本机名称，写入机器相关记忆时使用'),
+  machine: z.string().description('本机名称，冷记忆按机器打标签时使用'),
 }) as unknown as z<Config>
 
 /** Back-compat alias: both names are the same schema object. */
@@ -580,7 +580,6 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
     const store = new HotStore({
       projectRoot,
       userRoot,
-      ...(config.machine === undefined ? {} : { machine: config.machine }),
       ...(config.userCharLimit === undefined ? {} : { userCharLimit: config.userCharLimit }),
       ...(config.projectCharLimit === undefined ? {} : { projectCharLimit: config.projectCharLimit }),
     })
@@ -589,7 +588,7 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
       ? new HindsightAdapter({
         baseUrl: config.hindsightUrl,
         bankId: config.hindsightBankId ?? 'coding',
-        machine: store.machine,
+        machine: readMachineName(process.env, hostname()),
         projectId: projectRoot,
       })
       : undefined

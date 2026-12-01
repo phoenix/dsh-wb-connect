@@ -43,7 +43,7 @@ function harness(projectRoot: string, userRoot: string): Harness {
   return {
     warnings,
     deps: {
-      store: new HotStore({ projectRoot, userRoot, machine: '公司机' }),
+      store: new HotStore({ projectRoot, userRoot }),
       logger: {
         warn: (message: string) => warnings.push(message),
         info: vi.fn(),

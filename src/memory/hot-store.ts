@@ -1,15 +1,21 @@
 /**
  * The hot store: bounded Markdown files read on Agent creation and written
  * through one serialized path. Scope lives in the file location, so a user
- * preference carries no project, machine, or source-session fields and a
+ * preference carries no project or source-session fields and a
  * project fact cannot be read from another project.
+ *
+ * There is deliberately no machine scope. A memory file already lives on one
+ * machine, so a per-machine store duplicated the same fact once per host while
+ * inviting every fact whose owner was unclear — third-party API limits, harness
+ * behaviour — into a scope that claimed to be about hardware. Machine-specific
+ * facts are written to the user scope with the machine named in the text, which
+ * is what the global AGENTS.md rule already requires.
  *
  * @module memory/hot-store
  */
 
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
-import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
@@ -33,7 +39,7 @@ export const DEFAULT_USER_CHAR_LIMIT = 2200
 export const DEFAULT_PROJECT_CHAR_LIMIT = 3000
 
 /** Which memory file an operation addresses. */
-export type MemoryScope = 'user' | 'machine' | 'project'
+export type MemoryScope = 'user' | 'project'
 
 /** One hot-store operation, applied in order inside a single atomic batch. */
 export type MemoryOperation =
@@ -66,14 +72,12 @@ export interface MemoryLocation {
   readonly scope: MemoryScope
   readonly projectRoot?: string
   readonly userRoot?: string
-  readonly machine?: string
 }
 
 /** Options for {@link HotStore}. */
 export interface HotStoreOptions {
   readonly projectRoot?: string
   readonly userRoot: string
-  readonly machine?: string
   readonly userCharLimit?: number
   readonly projectCharLimit?: number
 }
@@ -84,6 +88,10 @@ export interface HotStoreOptions {
  * An explicit `DSH_MACHINE_NAME` wins so a user can name the machine the way
  * the global AGENTS.md rule requires; otherwise the host name keeps two
  * machines' facts apart without any configuration.
+ *
+ * This name is no longer a storage scope: it tags cold-memory facts and is
+ * available to the extractor, so a fact that really is machine-bound can still
+ * say which machine it means.
  * @param env - environment to read.
  * @param fallback - host name to use when the variable is absent.
  * @returns the machine name.
@@ -94,14 +102,11 @@ export function readMachineName(env: NodeJS.ProcessEnv, fallback: string): strin
   return fallback.trim()
 }
 
-/** The host's own name, resolved once per process. */
-const HOST_MACHINE = readMachineName(process.env, hostname())
-
 /**
  * Compose the absolute path of one scoped memory file.
  * @param location - scope plus the roots that apply.
  * @returns the file path.
- * @throws when a machine or project scope lacks its required root.
+ * @throws when a project scope lacks its required root.
  */
 export function memoryFilePathFor(location: MemoryLocation): string {
   if (location.scope === 'project') {
@@ -109,12 +114,8 @@ export function memoryFilePathFor(location: MemoryLocation): string {
     return join(location.projectRoot, PROJECT_MEMORY_DIR, 'MEMORY.md')
   }
   if (location.userRoot === undefined) throw new Error(`${location.scope} scope requires a user memory root`)
-  // `userRoot` is the memory root itself, so the layout matches the design:
-  // <memory-root>/MEMORY.md and <memory-root>/machines/<machine>/MEMORY.md.
-  if (location.scope === 'user') return join(location.userRoot, 'MEMORY.md')
-  const machine = location.machine?.trim()
-  if (machine === undefined || machine === '') throw new Error('machine scope requires a machine name')
-  return join(location.userRoot, 'machines', machine, 'MEMORY.md')
+  // `userRoot` is the memory root itself: <memory-root>/MEMORY.md.
+  return join(location.userRoot, 'MEMORY.md')
 }
 
 /**
@@ -166,7 +167,6 @@ function snapshotOf(scope: MemoryScope, path: string, markdown: string): MemoryS
  */
 export class HotStore {
   readonly #userRoot: string
-  readonly #machine: string
   readonly #projectRoot: string | undefined
   readonly #userCharLimit: number
   readonly #projectCharLimit: number
@@ -174,15 +174,9 @@ export class HotStore {
 
   constructor(options: HotStoreOptions) {
     this.#userRoot = options.userRoot
-    this.#machine = options.machine?.trim() ?? HOST_MACHINE
     this.#projectRoot = options.projectRoot
     this.#userCharLimit = options.userCharLimit ?? DEFAULT_USER_CHAR_LIMIT
     this.#projectCharLimit = options.projectCharLimit ?? DEFAULT_PROJECT_CHAR_LIMIT
-  }
-
-  /** The machine these memory files belong to. */
-  get machine(): string {
-    return this.#machine
   }
 
   /** The project root in effect, when project memory is available. */
@@ -200,7 +194,6 @@ export class HotStore {
       scope,
       ...(this.#projectRoot === undefined ? {} : { projectRoot: this.#projectRoot }),
       userRoot: this.#userRoot,
-      machine: this.#machine,
     })
   }
 
@@ -249,20 +242,20 @@ export class HotStore {
 
   /**
    * Read every scope an Agent should see.
-   * @returns user, machine, and project snapshots in prompt order.
+   * @returns user and project snapshots in prompt order.
    */
   readAllSync(): MemorySnapshot[] {
-    const parts = [this.readSync('user'), this.readSync('machine')]
+    const parts = [this.readSync('user')]
     if (this.#projectRoot !== undefined) parts.push(this.readSync('project'))
     return parts
   }
 
   /**
    * Read every scope an Agent should see.
-   * @returns user, machine, and project snapshots in prompt order.
+   * @returns user and project snapshots in prompt order.
    */
   async readAll(): Promise<MemorySnapshot[]> {
-    const parts = [await this.read('user'), await this.read('machine')]
+    const parts = [await this.read('user')]
     if (this.#projectRoot !== undefined) parts.push(await this.read('project'))
     return parts
   }
@@ -353,9 +346,7 @@ export function renderHotMemory(parts: readonly MemorySnapshot[]): string {
   const usable = parts.filter(part => part.markdown.trim() !== '')
   if (usable.length === 0) return ''
   const blocks = usable.map(part => {
-    const heading = part.scope === 'user'
-      ? '用户偏好'
-      : part.scope === 'machine' ? '本机环境' : '当前项目'
+    const heading = part.scope === 'user' ? '用户偏好与本机环境' : '当前项目'
     return `### ${heading}\n\n${part.markdown.trim()}`
   })
   return blocks.join('\n\n')

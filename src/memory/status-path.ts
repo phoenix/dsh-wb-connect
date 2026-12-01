@@ -55,13 +55,13 @@ export interface MemoryCardConfig {
   hindsightUrl?: string
   /** Hindsight bank id in effect. */
   hindsightBankId?: string
-  /** Machine name recorded with machine-scoped facts. */
+  /** Machine name tagged onto cold facts; not a storage scope. */
   machine?: string
 }
 
 /** The files the memory row is actually writing to. */
 export interface MemoryCardPaths {
-  /** `<DSH home>/memory` — user and machine scopes live here. */
+  /** `<DSH home>/memory` — the user scope lives here. */
   userMemory: string
   /** `<project>/.dsh/memory`, absent when the session's directory has no project. */
   projectMemory?: string

@@ -18,7 +18,7 @@ import type { MemoryLogger } from './plugin.ts'
 import type { HotStore } from './hot-store.ts'
 
 /** Scope names the model may pass, mapped onto the hot store's scopes. */
-const SCOPE_VALUES = ['user', 'machine', 'project', 'cold'] as const
+const SCOPE_VALUES = ['user', 'project', 'cold'] as const
 
 /** Scope literal accepted from the model. */
 type ToolScope = (typeof SCOPE_VALUES)[number]
@@ -153,8 +153,9 @@ export function memoryUpdateTool(deps: ToolDeps) {
     name: 'memory_update',
     description: [
       '新增、纠正或忘记一条长期记忆。用户明确说“记住/以后都这样/改成/忘掉”时使用。',
-      'scope=user 用于跨项目的稳定偏好；scope=machine 用于只在本机成立的环境事实（必须给 machine）；',
-      'scope=project 用于当前项目的长期约定；scope=cold 用于历史事件、排障结论等需要语义检索的内容。',
+      'scope=user 用于跨项目的稳定偏好，以及只在本机成立的环境事实（在条目里写明是哪台机器）；',
+      'scope=project 用于当前项目的长期约定；scope=cold 用于历史事件、排障结论、成果等需要语义检索的内容。',
+      '只在本项目用到的环境变量、只对本机生效的路径，都写进 project 或 user 并在文本里说清适用范围。',
       '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。',
       '当前项目或当前文件能直接查到的内容不要写入。',
     ].join(''),
@@ -164,7 +165,6 @@ export function memoryUpdateTool(deps: ToolDeps) {
       section: { type: 'string', required: true, description: '章节名，例如 用户偏好、项目约定、排障结论' },
       text: { type: 'string', description: '要写入或替换成的内容' },
       match: { type: 'string', description: 'patch/invalidate 时用于定位已有条目的原文或唯一前缀' },
-      machine: { type: 'string', description: 'scope=machine 或冷记忆里的机器事实填写，例如 公司机' },
       kind: { type: 'string', description: '冷记忆类型，例如 decision、lesson、outcome' },
       evidence: { type: 'string', description: '冷记忆的简要依据' },
     },
@@ -205,7 +205,6 @@ export function memoryUpdateTool(deps: ToolDeps) {
           text: args.text ?? '',
           scope,
           kind: args.kind ?? 'note',
-          ...(args.machine === undefined ? {} : { machine: args.machine }),
           ...(args.evidence === undefined ? {} : { evidence: args.evidence }),
         })
         return {

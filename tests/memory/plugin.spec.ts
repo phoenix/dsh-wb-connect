@@ -40,7 +40,7 @@ function harness(projectRoot: string, userRoot: string): Harness {
   return {
     tools,
     deps: {
-      store: new HotStore({ projectRoot, userRoot, machine: '公司机' }),
+      store: new HotStore({ projectRoot, userRoot }),
       registerTool: (tool: unknown) => {
         tools.push({ name: (tool as { name: string }).name })
         return () => {}
@@ -57,18 +57,25 @@ describe('hot memory prompt section', () => {
     expect(memorySectionText(h.deps.store)).toBe('')
   })
 
-  it('renders user, machine, and project scopes in one bounded section', async () => {
+  it('renders the user and project scopes in one bounded section', async () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
     await h.deps.store.update('user', { operation: 'add', section: '用户偏好', text: '回复简洁' })
-    await h.deps.store.update('machine', { operation: 'add', section: '本机环境', text: '公司机路径用 D 盘' })
     await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '只改必要逻辑' })
 
     const text = memorySectionText(h.deps.store)
     expect(text).toContain('回复简洁')
-    expect(text).toContain('公司机路径用 D 盘')
     expect(text).toContain('只改必要逻辑')
     expect(text.indexOf('用户偏好')).toBeLessThan(text.indexOf('当前项目'))
+  })
+
+  it('keeps a machine fact in the user scope, named in the text', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    await h.deps.store.update('user', { operation: 'add', section: '本机环境', text: '公司机路径用 D 盘' })
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('公司机路径用 D 盘')
+    expect(text).toContain('用户偏好与本机环境')
   })
 
   it('marks injected memory as background rather than current truth', async () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -13,6 +13,9 @@ import {
  * The hot store owns three promises that outlive any single run: the file is
  * always complete, a user-owned entry is never lost to cleanup, and a project
  * fact never leaks into another project. Everything else here supports those.
+ *
+ * The machine scope is gone by design: a file already lives on one machine, so
+ * a per-machine store only reproduced facts once per host.
  */
 
 const CLEANUP: string[] = []
@@ -51,12 +54,14 @@ describe('hot store layout', () => {
       .toBe(join(project, '.dsh', 'memory', 'MEMORY.md'))
     expect(memoryFilePathFor({ scope: 'user', projectRoot: project, userRoot: home }))
       .toBe(join(home, 'MEMORY.md'))
-    expect(memoryFilePathFor({ scope: 'machine', machine: '公司机', userRoot: home }))
-      .toBe(join(home, 'machines', '公司机', 'MEMORY.md'))
   })
 
-  it('rejects a machine scope with no machine name', () => {
-    expect(() => memoryFilePathFor({ scope: 'machine', userRoot: scratch() })).toThrow(/machine/i)
+  it('writes a machine fact into the single user file instead of a per-machine tree', async () => {
+    const home = scratch()
+    const store = new HotStore({ userRoot: home })
+    await store.update('user', { operation: 'add', section: '本机环境', text: '公司机路径用 D 盘' })
+    expect(readdirSync(home)).toEqual(['MEMORY.md'])
+    expect(readFileSync(join(home, 'MEMORY.md'), 'utf8')).toContain('公司机路径用 D 盘')
   })
 
   it('reads an absent file as an empty document', () => {

@@ -82,7 +82,7 @@ export function isSubstantive(signals: TurnSignals): boolean {
 
 /** One extracted candidate, as the extractor reports it. */
 export interface MemoryCandidate {
-  readonly scope: 'user' | 'machine' | 'project' | 'cold'
+  readonly scope: 'user' | 'project' | 'cold'
   readonly section: string
   readonly text: string
   readonly confidence: number
@@ -235,9 +235,14 @@ export const EXTRACTION_SYSTEM_PROMPT = [
   '从这一轮工作里挑出值得长期记住的内容，没有就返回 {"candidates":[]}。',
   '值得记：用户明确表达的稳定偏好；当前项目的长期约定；已验证的排障结论；明确决策及理由；关键成果。',
   '不要记：寒暄、临时进度、一次性请求、可从代码直接读到的信息、密钥或个人信息、已经在 existingMemory 里的内容。',
-  'scope: user 跨项目偏好；machine 只在本机成立的环境事实；project 当前项目约定；cold 历史事件/排障/成果。',
+  'scope 只有三个，按「这条事实离开什么范围就失效」来选：',
+  '  user —— 换项目、换目录都成立：用户的稳定偏好，以及本机环境本身的事实（路径、盘符、已装工具）。',
+  '  project —— 只在这个仓库成立：项目约定、架构决策、只对本项目有意义的变量和路径。',
+  '  cold —— 离开时间也该留着：排障结论、外部服务与 API 的行为和限制、决策理由、成果。',
+  '外部接口的限制、第三方服务的行为、通用工具或宿主的用法，都属于 cold，不要写进 user。',
+  '写 user 的本机事实时，在 text 里带上「机器：」后面的那个机器名，让人一眼看出适用于哪台机器。',
   '纠正已有内容时用 supersedes 填 existingMemory 里那一行原文。',
-  '输出格式：{"candidates":[{"scope":"user|machine|project|cold","section":"章节名","text":"一句话事实","confidence":0-1,"supersedes":"可选","kind":"可选"}]}',
+  '输出格式：{"candidates":[{"scope":"user|project|cold","section":"章节名","text":"一句话事实","confidence":0-1,"supersedes":"可选","kind":"可选"}]}',
 ].join('\n')
 
 /**
@@ -294,7 +299,7 @@ export function parseCandidates(reply: string): MemoryCandidate[] {
     const section = typeof record.section === 'string' ? record.section.trim() : ''
     const confidence = typeof record.confidence === 'number' ? record.confidence : 0
     if (text === '' || section === '') continue
-    if (scope !== 'user' && scope !== 'machine' && scope !== 'project' && scope !== 'cold') continue
+    if (scope !== 'user' && scope !== 'project' && scope !== 'cold') continue
     // A low-confidence guess is worse than no memory: it invites wrong facts.
     if (confidence < 0.5) continue
     candidates.push({

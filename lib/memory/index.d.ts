@@ -126,7 +126,7 @@ declare const DEFAULT_USER_CHAR_LIMIT = 2200;
 /** Default project budget in characters. */
 declare const DEFAULT_PROJECT_CHAR_LIMIT = 3000;
 /** Which memory file an operation addresses. */
-type MemoryScope = 'user' | 'machine' | 'project';
+type MemoryScope = 'user' | 'project';
 /** One hot-store operation, applied in order inside a single atomic batch. */
 type MemoryOperation = {
   readonly operation: 'add';
@@ -165,13 +165,11 @@ interface MemoryLocation {
   readonly scope: MemoryScope;
   readonly projectRoot?: string;
   readonly userRoot?: string;
-  readonly machine?: string;
 }
 /** Options for {@link HotStore}. */
 interface HotStoreOptions {
   readonly projectRoot?: string;
   readonly userRoot: string;
-  readonly machine?: string;
   readonly userCharLimit?: number;
   readonly projectCharLimit?: number;
 }
@@ -181,6 +179,10 @@ interface HotStoreOptions {
  * An explicit `DSH_MACHINE_NAME` wins so a user can name the machine the way
  * the global AGENTS.md rule requires; otherwise the host name keeps two
  * machines' facts apart without any configuration.
+ *
+ * This name is no longer a storage scope: it tags cold-memory facts and is
+ * available to the extractor, so a fact that really is machine-bound can still
+ * say which machine it means.
  * @param env - environment to read.
  * @param fallback - host name to use when the variable is absent.
  * @returns the machine name.
@@ -190,7 +192,7 @@ declare function readMachineName(env: NodeJS.ProcessEnv, fallback: string): stri
  * Compose the absolute path of one scoped memory file.
  * @param location - scope plus the roots that apply.
  * @returns the file path.
- * @throws when a machine or project scope lacks its required root.
+ * @throws when a project scope lacks its required root.
  */
 declare function memoryFilePathFor(location: MemoryLocation): string;
 /**
@@ -203,8 +205,6 @@ declare function memoryFilePathFor(location: MemoryLocation): string;
 declare class HotStore {
   #private;
   constructor(options: HotStoreOptions);
-  /** The machine these memory files belong to. */
-  get machine(): string;
   /** The project root in effect, when project memory is available. */
   get projectRoot(): string | undefined;
   /**
@@ -233,12 +233,12 @@ declare class HotStore {
   read(scope: MemoryScope): Promise<MemorySnapshot>;
   /**
    * Read every scope an Agent should see.
-   * @returns user, machine, and project snapshots in prompt order.
+   * @returns user and project snapshots in prompt order.
    */
   readAllSync(): MemorySnapshot[];
   /**
    * Read every scope an Agent should see.
-   * @returns user, machine, and project snapshots in prompt order.
+   * @returns user and project snapshots in prompt order.
    */
   readAll(): Promise<MemorySnapshot[]>;
   /**
@@ -261,7 +261,7 @@ declare function renderHotMemory(parts: readonly MemorySnapshot[]): string;
 //#endregion
 //#region src/memory/tools.d.ts
 /** Scope names the model may pass, mapped onto the hot store's scopes. */
-declare const SCOPE_VALUES: readonly ["user", "machine", "project", "cold"];
+declare const SCOPE_VALUES: readonly ["user", "project", "cold"];
 /** Scope literal accepted from the model. */
 type ToolScope = (typeof SCOPE_VALUES)[number];
 /** One cold-memory hit, as this plugin reports it. */
@@ -401,7 +401,7 @@ interface TurnSignals {
 declare function isSubstantive(signals: TurnSignals): boolean;
 /** One extracted candidate, as the extractor reports it. */
 interface MemoryCandidate {
-  readonly scope: 'user' | 'machine' | 'project' | 'cold';
+  readonly scope: 'user' | 'project' | 'cold';
   readonly section: string;
   readonly text: string;
   readonly confidence: number;
@@ -650,12 +650,12 @@ interface MemoryCardConfig {
   hindsightUrl?: string;
   /** Hindsight bank id in effect. */
   hindsightBankId?: string;
-  /** Machine name recorded with machine-scoped facts. */
+  /** Machine name tagged onto cold facts; not a storage scope. */
   machine?: string;
 }
 /** The files the memory row is actually writing to. */
 interface MemoryCardPaths {
-  /** `<DSH home>/memory` — user and machine scopes live here. */
+  /** `<DSH home>/memory` — the user scope lives here. */
   userMemory: string;
   /** `<project>/.dsh/memory`, absent when the session's directory has no project. */
   projectMemory?: string;
@@ -830,7 +830,7 @@ interface Config {
   hindsightUrl?: string;
   /** Hindsight bank id; the shared `coding` bank by long-standing user policy. */
   hindsightBankId?: string;
-  /** Machine name recorded with machine-specific facts. */
+  /** Machine name tagged onto cold facts so recall can stay per-machine. */
   machine?: string;
 }
 /**
