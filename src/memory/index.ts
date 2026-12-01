@@ -90,6 +90,7 @@ export { EXTRACTION_PURPOSE, LlmExtractor } from './llm-extractor.ts'
 export {
   DEFAULT_JOURNAL_CHAR_BUDGET,
   DEFAULT_JOURNAL_RETENTION_DAYS,
+  JOURNAL_ENTRY_CHAR_LIMIT,
   JOURNAL_DIR_NAME,
   appendJournal,
   isJournalFile,

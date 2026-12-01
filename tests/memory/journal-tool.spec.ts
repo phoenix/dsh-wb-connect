@@ -59,6 +59,55 @@ describe('memory_journal write', () => {
     // model reads while actually writing, which is later than the injection.
     expect(tool.description).toContain('参数用错')
     expect(tool.description).toContain('不是第一次')
+    // Density is part of the contract, not a style note: a day of verbose
+    // entries is a file nobody re-reads, which defeats the log's only purpose.
+    // The strongest lever is telling the model it may skip the body entirely.
+    expect(tool.description).toContain('扫一眼')
+    expect(tool.description).toContain('提交号')
+    expect(tool.description).toContain('就不要写 body')
+    expect(tool.description).toContain('空 body 是正常的')
+    expect(tool.description).toContain('填充词')
+    // Compression must never cost a negation: a dropped 不要 turns a warning
+    // into an instruction, which is worse than an extra ten characters.
+    expect(tool.description).toContain('否定和限定一个都不能删')
+    expect(tool.description).toContain('不要为省字数生造')
+    expect(tool.description).toContain('清楚优先')
+  })
+
+  it('cuts an oversized body and says so instead of storing it whole', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'write', title: '超长', body: 'x'.repeat(2000) })
+    expect(value.ok).toBe(true)
+    // Silently truncating would teach the model that 2000 characters is an
+    // acceptable length, and the next entry would be just as long.
+    expect(String(value.detail)).toContain('已截断')
+    const stored = readFileSync(journalFilePath(root, new Date()), 'utf8')
+    expect(stored.length).toBeLessThan(800)
+  })
+
+  it('does not complain about a body inside the cap', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'write', title: '正常', body: '一句话结论。' })
+    expect(String(value.detail)).not.toContain('已截断')
+  })
+
+  it('accepts a title-only note, because most work needs no body', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'write', title: '把日志预算从 4000 提到 8000' })
+    expect(value.ok).toBe(true)
+    const stored = readFileSync(journalFilePath(root, new Date()), 'utf8')
+    // A heading with an empty paragraph under it would waste the one line a
+    // reader scans; the entry has to end at its title.
+    expect(stored).toMatch(/## \d{2}:\d{2} 把日志预算从 4000 提到 8000\n$/)
+  })
+
+  it('rejects a body with no title, because nothing would be scannable', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'write', body: '只有正文没标题' })
+    expect(value.ok).toBe(false)
+    // The old generic "进展" heading made the scannable line carry no
+    // information, which is the opposite of what the log is for.
+    expect(String(value.detail)).toContain('title 不能为空')
   })
 
   it('appends the note to today\'s file and reports where it went', async () => {

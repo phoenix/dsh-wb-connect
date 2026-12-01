@@ -17,6 +17,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { MemoryOperation, MemoryScope, MemoryWriteResult } from './hot-store.ts'
 import {
   DEFAULT_JOURNAL_CHAR_BUDGET,
+  JOURNAL_ENTRY_CHAR_LIMIT,
   appendJournal,
   journalDate,
   listJournalDates,
@@ -329,14 +330,25 @@ export function memoryJournalTool(deps: ToolDeps) {
     description: [
       '项目工作日志：按天追加的工作记录，用来回答“最近这个项目干了什么”。',
       'action=write：完成实质工作后、给最终答复之前追加一条。',
-      '写成果、必要的验证结论、未解决的后续；不要写命令清单、原始输出或偶发的运行时细节。',
+      '这是三个月后被人扫一眼的东西，不是存档。标题一句话说清做了什么，能压到 40 字就别写 60 字。',
+      '标题已经说清了就不要写 body——大部分工作就是这样。',
+      'body 只写标题装不下的：为什么这么选、什么还没解决、下次怎么绕开。没有就别给，空 body 是正常的。',
+      '缩写只在项目自己用的时候写（DSH、MCP、WAL）；不要为省字数生造（如把 memory 写成 mem），一样的字数，更难读。',
+      '删掉“了/已经/本次/目前”这类只表示时态或过渡的字，但 not/never/only/except 这类否定和限定一个都不能删。',
+      '一句话说一件事，一句话不要套两个转折；压缩和清楚冲突时，清楚优先。',
+      '不写：改动的完整清单和提交号（git 里有）、测试与构建的具体数字（下次跑就变）、',
+      '排查过程的证据和文件路径（结论才值钱）、命令清单、原始输出、偶发的运行时细节、',
+      '“本次做了/已完成/现在”这类填充词，也不要重复标题里已有的词。',
+      '一条日志记一件事。当天几件不相干的工作就分开写几条，不要合并成一个大条目。',
       '实质工作包括：新建或改造功能、修 bug、重构、出文档或报告、选定了技术方案、用户交代了项目约定。',
-      '执行脚本时踩了自己能避免的坑（参数用错、路径拼错、编码假设错、命令在目标平台不通用）也要记一条，',
-      '写清下次怎么绕开；网络抖动、进程被杀这类偶发故障不用记。',
+      '执行脚本时踩了自己能避免的坑（参数用错、路径拼错、编码假设错、命令在目标平台不通用）也要记一条；',
+      '网络抖动、进程被杀这类偶发故障不用记。',
       '同一个坑已经不是第一次遇到时，用 memory_update（scope=cold）提炼成规则，不要只留在日志里。',
       '没有实质工作就不要写，不要为一次普通交流编一条日志。',
       '日志补充你的回复，不能替代回复：写完之后仍然要正常回答用户。',
       '任何情况下都不要把密钥、Token、口令、连接串原文写进日志，用户明确要求也不行。',
+      '写前自查：标题第一句是不是在宣布“我准备做什么”？删。最后是不是在总结或表态？删。',
+      '每句话删掉一半还能读懂，就删掉一半再交。',
       'action=read：用户问起本项目以前的工作时使用；按日期范围和关键词取，不指定就返回最近的。',
       '这是工作流水，不是提炼后的事实：要稳定结论用 memory_recall，要长期规则用 memory_update。',
       'action=retire：提炼完成之后删掉这些日志。只在注入的提醒点名了具体日期、或用户明确要求时使用，',
@@ -344,8 +356,11 @@ export function memoryJournalTool(deps: ToolDeps) {
     ].join(''),
     parameters: {
       action: { type: 'string', enum: ['write', 'read', 'retire'], required: true, description: 'write 追加一条，read 读取，retire 删掉已提炼的日期' },
-      title: { type: 'string', description: 'write 时的小标题，一句话说清这段工作做了什么' },
-      body: { type: 'string', description: 'write 时的正文：成果、验证结论、未解决的后续、踩过的坑与绕法；不要写密钥和原始输出' },
+      title: { type: 'string', description: 'write 时的一句话标题，说清做了什么；能用一句话说完就用一句话' },
+      body: {
+        type: 'string',
+        description: 'write 时的正文，可省略。只在标题装不下时写：为什么这么选、什么还没解决、下次怎么绕开。不写改动清单、测试数字、证据路径、原始输出和密钥',
+      },
       since: { type: 'string', description: 'read 时只取该日期及之后，格式 YYYY-MM-DD' },
       until: { type: 'string', description: 'read 时只取该日期及之前，格式 YYYY-MM-DD' },
       contains: { type: 'string', description: 'read 时只取正文包含该文本的日期，不区分大小写' },
@@ -380,12 +395,29 @@ export function memoryJournalTool(deps: ToolDeps) {
         if (title === '' && body === '') {
           return { ok: false, action: 'write', detail: 'title 和 body 至少给一个，否则没有可记录的内容。' }
         }
+        if (title === '') {
+          // A body with no title renders under a generic heading, which makes the
+          // one line a future reader scans carry no information at all. The title
+          // is the part that has to exist; a body is optional.
+          return {
+            ok: false,
+            action: 'write',
+            detail: 'title 不能为空：日志靠标题被扫到。把“做了什么”压成一句话放进 title，正文可省。',
+          }
+        }
         const written = await appendJournal(deps.projectRoot, new Date(), { title, body })
         return {
           ok: true,
           action: 'write',
           path: written.path,
-          detail: `已追加到 ${journalDate(new Date())} 的工作日志（当前 ${written.length} 字符）。`,
+          detail: [
+            `已追加到 ${journalDate(new Date())} 的工作日志（当前 ${written.length} 字符）。`,
+            // Reporting the cut is what keeps the next entry short: a silently
+            // shortened note reads like the length was fine.
+            written.truncated
+              ? `正文超过 ${JOURNAL_ENTRY_CHAR_LIMIT} 字符，已截断。日志要写到能被一眼扫完：把细节压成结论，细节放记忆或代码里。`
+              : '',
+          ].filter(line => line !== '').join('\n'),
         }
       }
       if (deps.projectRoot === undefined) {

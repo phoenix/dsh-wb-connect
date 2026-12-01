@@ -289,6 +289,15 @@ declare const DEFAULT_JOURNAL_CHAR_BUDGET = 4000;
  */
 declare const DEFAULT_JOURNAL_RETENTION_DAYS = 30;
 /**
+ * Hard cap on one entry's body, in characters.
+ *
+ * The log is scanned months later, so an entry earns its space by being the
+ * sentence someone needs then, not by being complete. Without a cap the model
+ * writes a commit message with evidence attached — file paths, counts, prompt
+ * excerpts — and a working day turns into a file nobody re-reads.
+ */
+declare const JOURNAL_ENTRY_CHAR_LIMIT = 600;
+/**
  * Absolute path of the journal directory for one project.
  * @param projectRoot - the Git work tree root (or the session directory).
  * @returns the directory holding `YYYY-MM-DD.md` files.
@@ -330,6 +339,11 @@ interface JournalEntry {
  * The day heading is written by {@link appendJournal} so a file created at
  * midnight is not mistaken for an empty one; an entry only contributes its own
  * heading and body.
+ *
+ * A body-less entry renders as the heading alone, the way a commit with nothing
+ * but a subject carries no dangling blank paragraph. Most work needs no body:
+ * the title already says what happened, and the reasons live in the conversation
+ * or in the code, not in a log read months later.
  * @param entry - the note.
  * @param at - the moment, for the time stamp.
  * @returns the block to append.
@@ -345,11 +359,13 @@ declare function renderJournalEntry(entry: JournalEntry, at: Date): string;
  * @param projectRoot - the project root.
  * @param at - the moment to log, which also picks the file.
  * @param entry - the note.
- * @returns the path written to and the file's length afterwards.
+ * @param entryLimit - hard cap on the body, applied before anything is written.
+ * @returns the path, the file's length afterwards, and whether the body was cut.
  */
-declare function appendJournal(projectRoot: string, at: Date, entry: JournalEntry): Promise<{
+declare function appendJournal(projectRoot: string, at: Date, entry: JournalEntry, entryLimit?: number): Promise<{
   path: string;
   length: number;
+  truncated: boolean;
 }>;
 /** One journal day, as a reader sees it. */
 interface JournalDay {
@@ -1461,4 +1477,4 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, JOURNAL_ENTRY_CHAR_LIMIT, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };

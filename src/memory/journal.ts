@@ -37,6 +37,16 @@ export const DEFAULT_JOURNAL_CHAR_BUDGET = 4000
 export const DEFAULT_JOURNAL_RETENTION_DAYS = 30
 
 /**
+ * Hard cap on one entry's body, in characters.
+ *
+ * The log is scanned months later, so an entry earns its space by being the
+ * sentence someone needs then, not by being complete. Without a cap the model
+ * writes a commit message with evidence attached — file paths, counts, prompt
+ * excerpts — and a working day turns into a file nobody re-reads.
+ */
+export const JOURNAL_ENTRY_CHAR_LIMIT = 600
+
+/**
  * Absolute path of the journal directory for one project.
  * @param projectRoot - the Git work tree root (or the session directory).
  * @returns the directory holding `YYYY-MM-DD.md` files.
@@ -94,6 +104,11 @@ export interface JournalEntry {
  * The day heading is written by {@link appendJournal} so a file created at
  * midnight is not mistaken for an empty one; an entry only contributes its own
  * heading and body.
+ *
+ * A body-less entry renders as the heading alone, the way a commit with nothing
+ * but a subject carries no dangling blank paragraph. Most work needs no body:
+ * the title already says what happened, and the reasons live in the conversation
+ * or in the code, not in a log read months later.
  * @param entry - the note.
  * @param at - the moment, for the time stamp.
  * @returns the block to append.
@@ -102,7 +117,7 @@ export function renderJournalEntry(entry: JournalEntry, at: Date): string {
   const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
   const title = entry.title.trim() === '' ? '进展' : entry.title.trim()
   const body = entry.body.trim()
-  return `\n## ${time} ${title}\n\n${body}\n`
+  return body === '' ? `\n## ${time} ${title}\n` : `\n## ${time} ${title}\n\n${body}\n`
 }
 
 /**
@@ -115,15 +130,26 @@ export function renderJournalEntry(entry: JournalEntry, at: Date): string {
  * @param projectRoot - the project root.
  * @param at - the moment to log, which also picks the file.
  * @param entry - the note.
- * @returns the path written to and the file's length afterwards.
+ * @param entryLimit - hard cap on the body, applied before anything is written.
+ * @returns the path, the file's length afterwards, and whether the body was cut.
  */
 export async function appendJournal(
   projectRoot: string,
   at: Date,
   entry: JournalEntry,
-): Promise<{ path: string; length: number }> {
+  entryLimit = JOURNAL_ENTRY_CHAR_LIMIT,
+): Promise<{ path: string; length: number; truncated: boolean }> {
   const dir = journalDirFor(projectRoot)
   const path = journalFilePath(projectRoot, at)
+  // The cap is applied here rather than in the tool so no caller can bypass it.
+  // A cut body is reported upward: silently shortening a note teaches the model
+  // that its length is acceptable and the next one is just as long.
+  const full = entry.body.trim()
+  const truncated = full.length > entryLimit
+  const bounded: JournalEntry = {
+    title: entry.title,
+    body: truncated ? `${full.slice(0, entryLimit)}…` : full,
+  }
   await mkdir(dir, { recursive: true, mode: 0o700 })
   // The header decision and the append both run inside the lock: reading the
   // file outside it would let two Agents both see "absent" and both write a
@@ -137,11 +163,11 @@ export async function appendJournal(
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       header = `# ${journalDate(at)}\n`
     }
-    const block = `${header}${renderJournalEntry(entry, at)}`
+    const block = `${header}${renderJournalEntry(bounded, at)}`
     await appendFile(path, block, { encoding: 'utf8', mode: 0o600 })
     return (await readFile(path, 'utf8')).length
   })
-  return { path, length }
+  return { path, length, truncated }
 }
 
 /** One journal day, as a reader sees it. */

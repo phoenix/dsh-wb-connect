@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  JOURNAL_ENTRY_CHAR_LIMIT,
   appendJournal,
   isJournalFile,
   journalDate,
@@ -101,10 +102,19 @@ describe('appendJournal', () => {
     expect(readdirSync(journalDirFor(root)).sort()).toEqual(['2026-12-01.md', '2026-12-02.md'])
   })
 
-  it('falls back to a generic heading when the model gives no title', async () => {
+  it('keeps a generic heading for direct callers that pass no title', async () => {
     const root = scratch()
     const { path } = await appendJournal(root, at(2026, 12, 1), { title: '   ', body: '只有正文' })
     expect(readFileSync(path, 'utf8')).toContain('## 10:30 进展')
+  })
+
+  it('renders a title-only entry without a dangling blank paragraph', async () => {
+    const root = scratch()
+    const { path } = await appendJournal(root, at(2026, 12, 1), { title: '只留标题', body: '  ' })
+    // Most work needs no body; an empty paragraph under the heading would cost
+    // the reader a line of nothing on every scan.
+    expect(readFileSync(path, 'utf8')).toContain('## 10:30 只留标题\n')
+    expect(readFileSync(path, 'utf8')).not.toContain('只留标题\n\n')
   })
 
   it('restores the day heading to a truncated or emptied file', async () => {
@@ -115,6 +125,25 @@ describe('appendJournal', () => {
     const { path } = await appendJournal(root, at(2026, 12, 1), { title: '续写', body: '正文' })
     // A zero-length file would otherwise produce a log with no date at all.
     expect(readFileSync(path, 'utf8').startsWith('# 2026-12-01\n')).toBe(true)
+  })
+
+  it('caps an oversized body and reports the cut', async () => {
+    const root = scratch()
+    const result = await appendJournal(root, at(2026, 12, 1), { title: '超长', body: 'x'.repeat(2000) })
+    // A day of verbose entries is a file nobody scans, so the cap belongs in the
+    // only writer rather than in the caller that happens to remember it.
+    expect(result.truncated).toBe(true)
+    const text = readFileSync(result.path, 'utf8')
+    expect(text.length).toBeLessThan(JOURNAL_ENTRY_CHAR_LIMIT + 200)
+    expect(text).toContain('…')
+  })
+
+  it('leaves a body inside the cap untouched', async () => {
+    const root = scratch()
+    const body = '简短的结论，' + 'y'.repeat(200)
+    const result = await appendJournal(root, at(2026, 12, 1), { title: '正常', body })
+    expect(result.truncated).toBe(false)
+    expect(readFileSync(result.path, 'utf8')).toContain(body)
   })
 })
 
@@ -163,8 +192,10 @@ describe('readJournal', () => {
 
   it('stops at the character budget and admits the cut', async () => {
     const root = scratch()
-    await appendJournal(root, at(2026, 12, 1), { title: '长', body: 'x'.repeat(3000) })
-    await appendJournal(root, at(2026, 11, 30), { title: '也长', body: 'y'.repeat(3000) })
+    // Written directly: the append path caps an entry at 600 characters, and
+    // this test is about the read budget, not the write cap.
+    writeDay(root, '2026-12-01', 'x'.repeat(3000))
+    writeDay(root, '2026-11-30', 'y'.repeat(3000))
     const result = await readJournal(root, { limit: 3200 })
     // The newest day fits; the second does not, and silently dropping it would
     // read as "there was no work that day".
@@ -174,7 +205,7 @@ describe('readJournal', () => {
 
   it('returns the head of an oversized first day rather than nothing', async () => {
     const root = scratch()
-    await appendJournal(root, at(2026, 12, 1), { title: '巨长', body: 'z'.repeat(9000) })
+    writeDay(root, '2026-12-01', 'z'.repeat(9000))
     const result = await readJournal(root, { limit: 1000 })
     expect(result.days).toHaveLength(1)
     expect(result.days[0]?.markdown.length).toBeLessThan(1100)
