@@ -51,10 +51,16 @@ function harness(projectRoot: string, userRoot: string): Harness {
 }
 
 describe('hot memory prompt section', () => {
-  it('registers nothing visible when every scope is empty', () => {
+  it('still teaches the model how to record when nothing is stored yet', () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
-    expect(memorySectionText(h.deps.store)).toBe('')
+    // Automatic extraction is off, so this block is the only thing that tells
+    // the model memory exists. A fresh install returning '' would leave memory
+    // permanently empty: nothing is stored, and nothing says how to store.
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('memory_update')
+    expect(text).toContain('memory_journal')
+    expect(text).toContain('还没有保存任何长期记忆')
   })
 
   it('renders the user and project scopes in one bounded section', async () => {
@@ -196,15 +202,28 @@ describe('agent lifecycle wiring', () => {
     expect(plugin.onPreStep('session-a', [])).toBeUndefined()
   })
 
-  it('registers the two memory tools exactly once', () => {
+  it('injects nothing when the card\'s injection switch is off', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    await h.deps.store.update('user', { operation: 'add', section: '用户偏好', text: '回复简洁' })
+    const plugin = createMemoryPlugin({ ...h.deps, inject: false })
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+    // The switch existed on the card but nothing read it: turning it off used
+    // to inject anyway. A user who switches injection off wants no memory text.
+    expect(plugin.onPreStep('session-a', [])).toBeUndefined()
+  })
+
+  it('registers the model-facing tools exactly once', () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
     const plugin = createMemoryPlugin(h.deps)
     plugin.registerTools()
     // `session_search` is intentionally absent: its backend reaches this machine
     // with `openAt: 'never'` and the unicode61 tokenizer cannot match Chinese.
+    // `memory_journal` answers the same question from a file this plugin writes.
     // See registerMemoryTools in src/memory/tools.ts before re-adding it.
-    expect(h.tools.map(tool => tool.name).sort()).toEqual(['memory_recall', 'memory_update'])
+    expect(h.tools.map(tool => tool.name).sort())
+      .toEqual(['memory_journal', 'memory_recall', 'memory_update'])
   })
 })
 

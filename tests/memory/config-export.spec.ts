@@ -38,7 +38,10 @@ describe('memory subpath plugin export shape', () => {
       enabled: true,
       hotMemoryEnabled: true,
       coldMemoryEnabled: false,
-      autoExtractionEnabled: true,
+      // Off by default: a cold extraction call after every substantive turn
+      // re-derives what the model already knew while working. The model writes
+      // through memory_update / memory_journal instead.
+      autoExtractionEnabled: false,
     })
   })
 })

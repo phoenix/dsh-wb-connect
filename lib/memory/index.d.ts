@@ -319,6 +319,8 @@ interface ToolDeps {
   readonly logger: MemoryLogger;
   readonly cold?: ColdMemoryPort | undefined;
   readonly history?: HistoryPort | undefined;
+  /** The project root, which both scopes the journal and names it. Absent outside a project. */
+  readonly projectRoot?: string | undefined;
 }
 /**
  * Build the `memory_update` tool.
@@ -333,6 +335,17 @@ declare function memoryUpdateTool(deps: ToolDeps): import("@deepseek-ai/dsh-tool
  */
 declare function memoryRecallTool(deps: ToolDeps): import("@deepseek-ai/dsh-tools").ToolDefinition;
 /**
+ * Build the `memory_journal` tool: append a work note, or read the log back.
+ *
+ * Two directions in one tool because they address one file with one mental
+ * model. The read direction exists for the question `session_search` used to
+ * answer — "what did we do a while ago" — without a search backend: journal
+ * days are plain Markdown, newest first, filtered by date range and substring.
+ * @param deps - tool dependencies.
+ * @returns the tool definition.
+ */
+declare function memoryJournalTool(deps: ToolDeps): import("@deepseek-ai/dsh-tools").ToolDefinition;
+/**
  * Build the `session_search` tool.
  * @param deps - tool dependencies.
  * @returns the tool definition.
@@ -341,14 +354,15 @@ declare function sessionSearchTool(deps: ToolDeps): import("@deepseek-ai/dsh-too
 /**
  * Register the memory tools.
  *
- * `sessionSearchTool` is deliberately NOT registered. Its backend,
+ * `session_search` is deliberately NOT registered. Its backend,
  * `ctx.sessionQuery`, reaches this machine with `openAt: 'never'`, so keyword
  * search fails with `SESSION_QUERY_SEARCH_DISABLED`; and even when enabled the
  * `unicode61` tokenizer treats each run of Chinese between punctuation as one
  * token, so Chinese queries match nothing short of the exact full span. A tool
  * that cannot answer the question it advertises is worse than no tool: the model
  * retries a dead end. Semantic recall covers the same intent and reads Chinese
- * correctly.
+ * correctly, and `memory_journal` answers the work-history question from a file
+ * this plugin writes itself.
  *
  * The implementation stays in this module, and `HistoryPort` stays on
  * {@link ToolDeps}, so registering it again is a one-line change once a DSH
@@ -1260,4 +1274,136 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isMemoryCardUpdate, isSubstantive, memoryFilePathFor, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderMemoryDocument, resolveProjectRoot, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };
+//#region src/memory/journal.d.ts
+/**
+ * The project journal: an append-only daily log beside the hot memory.
+ *
+ * Hot memory is a bounded document with a hard character budget, so it can only
+ * hold the conclusions that survived distillation. Work in progress, the reason
+ * a decision was made, and what is still broken do not fit there, which is why
+ * they used to disappear with the session. The journal is where they go: one
+ * Markdown file per calendar day, appended to, never rewritten.
+ *
+ * A journal is plain Markdown on disk, so the model can read it with the
+ * ordinary file tools; {@link readJournal} additionally backs a dedicated tool
+ * that returns only the matching days, which keeps a search from costing the
+ * tokens of every log ever written.
+ *
+ * @module memory/journal
+ */
+/** Directory name of the journal inside the memory directory. */
+declare const JOURNAL_DIR_NAME = "journal";
+/** Default number of characters one journal read returns. */
+declare const DEFAULT_JOURNAL_CHAR_BUDGET = 4000;
+/**
+ * Absolute path of the journal directory for one project.
+ * @param projectRoot - the Git work tree root (or the session directory).
+ * @returns the directory holding `YYYY-MM-DD.md` files.
+ */
+declare function journalDirFor(projectRoot: string): string;
+/**
+ * Format a date as the journal file stem.
+ *
+ * Uses the local calendar day on purpose: a log belongs to the day the work
+ * happened for the person doing it, not to the UTC day that may have already
+ * rolled over in the evening.
+ * @param date - the moment to name.
+ * @returns `YYYY-MM-DD`.
+ */
+declare function journalDate(date: Date): string;
+/**
+ * Absolute path of one day's journal file.
+ * @param projectRoot - the project root.
+ * @param date - the day to address.
+ * @returns the file path.
+ */
+declare function journalFilePath(projectRoot: string, date: Date): string;
+/**
+ * Whether a file name is a journal entry this module wrote.
+ * @param name - a directory entry name.
+ * @returns true for `YYYY-MM-DD.md`.
+ */
+declare function isJournalFile(name: string): boolean;
+/** One appended note. */
+interface JournalEntry {
+  /** Heading placed above the note, e.g. the work item. */
+  readonly title: string;
+  /** The note body; blank lines are preserved. */
+  readonly body: string;
+}
+/**
+ * Render one entry as the lines appended to today's file.
+ *
+ * The day heading is written by {@link appendJournal} so a file created at
+ * midnight is not mistaken for an empty one; an entry only contributes its own
+ * heading and body.
+ * @param entry - the note.
+ * @param at - the moment, for the time stamp.
+ * @returns the block to append.
+ */
+declare function renderJournalEntry(entry: JournalEntry, at: Date): string;
+/**
+ * Append one entry to a day's journal, creating the file when needed.
+ *
+ * Append-only is enforced rather than promised: the existing file is never
+ * rewritten, so a bad entry costs one line instead of the day's history. A
+ * file-locked `appendFile` keeps two concurrent Agents from interleaving their
+ * writes inside one entry.
+ * @param projectRoot - the project root.
+ * @param at - the moment to log, which also picks the file.
+ * @param entry - the note.
+ * @returns the path written to and the file's length afterwards.
+ */
+declare function appendJournal(projectRoot: string, at: Date, entry: JournalEntry): Promise<{
+  path: string;
+  length: number;
+}>;
+/** One journal day, as a reader sees it. */
+interface JournalDay {
+  /** The `YYYY-MM-DD` stem, which is also the sort key. */
+  readonly date: string;
+  /** The whole day's Markdown. */
+  readonly markdown: string;
+}
+/**
+ * List the journal days present on disk, newest first.
+ * @param projectRoot - the project root.
+ * @returns dates in descending order; empty when no journal exists.
+ */
+declare function listJournalDates(projectRoot: string): Promise<string[]>;
+/** A query against the journal. */
+interface JournalQuery {
+  /** Only days at or after this date (`YYYY-MM-DD`), inclusive. */
+  readonly since?: string | undefined;
+  /** Only days at or before this date (`YYYY-MM-DD`), inclusive. */
+  readonly until?: string | undefined;
+  /** When set, keep only days containing this text, case-insensitively. */
+  readonly contains?: string | undefined;
+  /** Hard cap on returned characters. */
+  readonly limit?: number | undefined;
+}
+/** What one journal read produced. */
+interface JournalReadResult {
+  /** Matched days, newest first. */
+  readonly days: readonly JournalDay[];
+  /** Total journal days on disk, before filtering. */
+  readonly total: number;
+  /** Whether the character budget cut the result short. */
+  readonly truncated: boolean;
+  /** The query's text form, echoed so the reply can state what ran. */
+  readonly described: string;
+}
+/**
+ * Read the journal days a query selects.
+ *
+ * Newest first and bounded by characters, because the caller is a model whose
+ * next request carries whatever this returns. When the budget cannot hold the
+ * newest matching day whole, the reply is truncated and says so: a silently
+ * clipped log reads like the day simply ended there.
+ * @param projectRoot - the project root.
+ * @param query - the selection.
+ * @returns matched days plus what the bound did.
+ */
+declare function readJournal(projectRoot: string, query?: JournalQuery): Promise<JournalReadResult>;
+//#endregion
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, type JournalDay, type JournalEntry, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };

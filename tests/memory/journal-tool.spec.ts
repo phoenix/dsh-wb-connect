@@ -1,0 +1,107 @@
+import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { memoryJournalTool } from '../../src/memory/tools.ts'
+import { journalFilePath } from '../../src/memory/journal.ts'
+import { HotStore } from '../../src/memory/hot-store.ts'
+
+/**
+ * `memory_journal` is the model's own work log. It has two failure modes worth
+ * pinning: writing without a project (which must refuse rather than drop the
+ * note) and reading with no log yet (which must answer plainly rather than
+ * pretending the search failed).
+ */
+
+const CLEANUP: string[] = []
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-journal-tool-'))
+  CLEANUP.push(dir)
+  return dir
+}
+
+function cleanup(): void {
+  for (const path of CLEANUP.splice(0)) rmSync(path, { recursive: true, force: true })
+}
+
+function issue(root: string) {
+  return memoryJournalTool({
+    store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
+    logger: { warn: vi.fn(), info: vi.fn() },
+    projectRoot: root,
+  })
+}
+
+/** Run one call the way the executor would: validated args in, value out. */
+async function call(root: string, args: Record<string, unknown>) {
+  return await issue(root).execute(args as never, {} as never) as Record<string, unknown>
+}
+
+describe('memory_journal write', () => {
+  it('appends the note to today\'s file and reports where it went', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'write', title: '修了窗口 bug', body: '按 turn/start 定位。' })
+    expect(value.ok).toBe(true)
+    const path = journalFilePath(root, new Date())
+    expect(value.path).toBe(path)
+    expect(readFileSync(path, 'utf8')).toContain('按 turn/start 定位。')
+  })
+
+  it('refuses an empty note instead of writing a blank entry', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'write', title: '  ', body: '   ' })
+    expect(value.ok).toBe(false)
+    expect(String(value.detail)).toContain('至少给一个')
+  })
+})
+
+describe('memory_journal read', () => {
+  it('says the project has no journal rather than reporting a failed search', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'read' })
+    expect(value.ok).toBe(true)
+    expect(value.days).toBe(0)
+    expect(String(value.detail)).toContain('还没有工作日志')
+  })
+
+  it('returns the written day back to the model', async () => {
+    const root = scratch()
+    await call(root, { action: 'write', title: '第一节', body: '正文甲' })
+    const value = await call(root, { action: 'read' })
+    expect(value.days).toBe(1)
+    expect(String(value.markdown)).toContain('正文甲')
+  })
+
+  it('distinguishes "no match" from "no journal at all"', async () => {
+    const root = scratch()
+    await call(root, { action: 'write', title: '第一节', body: '正文甲' })
+    const value = await call(root, { action: 'read', contains: '从来没有提过' })
+    expect(value.ok).toBe(true)
+    expect(value.days).toBe(0)
+    // The model must learn that the log exists and the filter missed, not that
+    // the project has no history.
+    expect(String(value.detail)).toContain('没有符合')
+    expect(String(value.detail)).toContain('共 1 天')
+  })
+})
+
+describe('memory_journal without a project', () => {
+  it('refuses both directions instead of writing into the working directory', async () => {
+    const tool = memoryJournalTool({
+      store: new HotStore({ userRoot: scratch() }),
+      logger: { warn: vi.fn(), info: vi.fn() },
+    })
+    const write = await tool.execute({ action: 'write', title: 't', body: 'b' } as never, {} as never)
+    const read = await tool.execute({ action: 'read' } as never, {} as never)
+    expect((write as { ok: boolean }).ok).toBe(false)
+    expect((read as { ok: boolean }).ok).toBe(false)
+  })
+})
+
+describe('cleanup', () => {
+  it('removes every scratch directory after the suite', () => {
+    cleanup()
+    expect(CLEANUP).toEqual([])
+  })
+})

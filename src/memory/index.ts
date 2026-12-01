@@ -87,4 +87,20 @@ export {
 export { HindsightAdapter, coldTags, recallTagGroups } from './hindsight-adapter.ts'
 export { SessionHistoryAdapter, eventText } from './session-history.ts'
 export { EXTRACTION_PURPOSE, LlmExtractor } from './llm-extractor.ts'
-export { memoryRecallTool, memoryUpdateTool, registerMemoryTools, sessionSearchTool } from './tools.ts'
+export {
+  DEFAULT_JOURNAL_CHAR_BUDGET,
+  JOURNAL_DIR_NAME,
+  appendJournal,
+  isJournalFile,
+  journalDate,
+  journalDirFor,
+  journalFilePath,
+  listJournalDates,
+  readJournal,
+  renderJournalEntry,
+  type JournalDay,
+  type JournalEntry,
+  type JournalQuery,
+  type JournalReadResult,
+} from './journal.ts'
+export { memoryJournalTool, memoryRecallTool, memoryUpdateTool, registerMemoryTools, sessionSearchTool } from './tools.ts'

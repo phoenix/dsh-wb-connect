@@ -2,11 +2,12 @@
  * The model-facing memory tools.
  *
  * The surface is deliberately small: one writer for explicit remember / correct
- * / forget, and one reader for distilled cold facts. Descriptions state when to
- * use each so the model does not reach for the wrong layer, and no tool silently
- * pretends an asynchronous write already happened.
+ * / forget, one reader for distilled cold facts, and one journal that holds the
+ * work history neither of them can carry. Descriptions state when to use each so
+ * the model does not reach for the wrong layer, and no tool silently pretends an
+ * asynchronous write already happened.
  *
- * A third tool, `session_search`, is implemented here but not registered — see
+ * A fourth tool, `session_search`, is implemented here but not registered — see
  * {@link registerMemoryTools} for why and how to restore it.
  *
  * @module memory/tools
@@ -14,6 +15,13 @@
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { MemoryOperation, MemoryScope, MemoryWriteResult } from './hot-store.ts'
+import {
+  DEFAULT_JOURNAL_CHAR_BUDGET,
+  appendJournal,
+  journalDate,
+  listJournalDates,
+  readJournal,
+} from './journal.ts'
 import type { MemoryLogger } from './plugin.ts'
 import type { HotStore } from './hot-store.ts'
 
@@ -75,6 +83,8 @@ export interface ToolDeps {
   readonly logger: MemoryLogger
   readonly cold?: ColdMemoryPort | undefined
   readonly history?: HistoryPort | undefined
+  /** The project root, which both scopes the journal and names it. Absent outside a project. */
+  readonly projectRoot?: string | undefined
 }
 
 /** What a write reports back to the model. */
@@ -303,6 +313,116 @@ export function memoryRecallTool(deps: ToolDeps) {
 }
 
 /**
+ * Build the `memory_journal` tool: append a work note, or read the log back.
+ *
+ * Two directions in one tool because they address one file with one mental
+ * model. The read direction exists for the question `session_search` used to
+ * answer — "what did we do a while ago" — without a search backend: journal
+ * days are plain Markdown, newest first, filtered by date range and substring.
+ * @param deps - tool dependencies.
+ * @returns the tool definition.
+ */
+export function memoryJournalTool(deps: ToolDeps) {
+  return defineTool({
+    name: 'memory_journal',
+    description: [
+      '项目工作日志：按天追加的工作记录，用来回答“最近这个项目干了什么”。',
+      'action=write：完成实质工作后追加一条。写成果、必要的验证结论、未解决的后续，不要写命令清单和原始输出。',
+      '实质工作包括：改代码、修 bug、出文档、定技术方案、用户交代了项目约定。没有实质工作就不要写。',
+      'action=read：用户问起本项目以前的工作时使用；按日期范围和关键词取，不指定就返回最近的。',
+      '这是工作流水，不是提炼后的事实：要稳定结论用 memory_recall，要长期规则用 memory_update。',
+    ].join(''),
+    parameters: {
+      action: { type: 'string', enum: ['write', 'read'], required: true, description: 'write 追加一条，read 读取' },
+      title: { type: 'string', description: 'write 时的小标题，一句话说清这段工作做了什么' },
+      body: { type: 'string', description: 'write 时的正文：成果、验证结论、未解决的后续' },
+      since: { type: 'string', description: 'read 时只取该日期及之后，格式 YYYY-MM-DD' },
+      until: { type: 'string', description: 'read 时只取该日期及之前，格式 YYYY-MM-DD' },
+      contains: { type: 'string', description: 'read 时只取正文包含该文本的日期，不区分大小写' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          action: { type: 'string' },
+          detail: { type: 'string' },
+          path: { type: 'string' },
+          days: { type: 'number' },
+          markdown: { type: 'string' },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: (value as { detail: string }).detail }],
+    },
+    async execute(args) {
+      if (args.action === 'write') {
+        if (deps.projectRoot === undefined) {
+          return {
+            ok: false,
+            action: 'write',
+            detail: '当前目录不属于任何项目，工作日志无处安放。这条内容没有写入任何文件。',
+          }
+        }
+        const title = (args.title ?? '').trim()
+        const body = (args.body ?? '').trim()
+        if (title === '' && body === '') {
+          return { ok: false, action: 'write', detail: 'title 和 body 至少给一个，否则没有可记录的内容。' }
+        }
+        const written = await appendJournal(deps.projectRoot, new Date(), { title, body })
+        return {
+          ok: true,
+          action: 'write',
+          path: written.path,
+          detail: `已追加到 ${journalDate(new Date())} 的工作日志（当前 ${written.length} 字符）。`,
+        }
+      }
+      if (deps.projectRoot === undefined) {
+        return { ok: false, action: 'read', detail: '当前目录不属于任何项目，没有工作日志可读。', days: 0, markdown: '' }
+      }
+      const known = await listJournalDates(deps.projectRoot)
+      if (known.length === 0) {
+        return {
+          ok: true,
+          action: 'read',
+          detail: '这个项目还没有工作日志。',
+          days: 0,
+          markdown: '',
+        }
+      }
+      const result = await readJournal(deps.projectRoot, {
+        ...(args.since === undefined ? {} : { since: args.since }),
+        ...(args.until === undefined ? {} : { until: args.until }),
+        ...(args.contains === undefined ? {} : { contains: args.contains }),
+        limit: DEFAULT_JOURNAL_CHAR_BUDGET,
+      })
+      if (result.days.length === 0) {
+        return {
+          ok: true,
+          action: 'read',
+          detail: `没有符合「${result.described}」的日志。共 ${result.total} 天日志，可放宽条件再试。`,
+          days: 0,
+          markdown: '',
+        }
+      }
+      const markdown = result.days.map(day => day.markdown.trim()).join('\n\n')
+      return {
+        ok: true,
+        action: 'read',
+        days: result.days.length,
+        markdown,
+        detail: [
+          `按「${result.described}」返回 ${result.days.length}/${result.total} 天：${result.days.map(day => day.date).join('、')}`,
+          result.truncated ? `字符预算 ${DEFAULT_JOURNAL_CHAR_BUDGET} 已用尽，更早的日志没有返回，可缩小日期范围再读。` : '',
+          '',
+          markdown,
+        ].filter(line => line !== '').join('\n'),
+      }
+    },
+  })
+}
+
+/**
  * Build the `session_search` tool.
  * @param deps - tool dependencies.
  * @returns the tool definition.
@@ -402,14 +522,15 @@ export function sessionSearchTool(deps: ToolDeps) {
 /**
  * Register the memory tools.
  *
- * `sessionSearchTool` is deliberately NOT registered. Its backend,
+ * `session_search` is deliberately NOT registered. Its backend,
  * `ctx.sessionQuery`, reaches this machine with `openAt: 'never'`, so keyword
  * search fails with `SESSION_QUERY_SEARCH_DISABLED`; and even when enabled the
  * `unicode61` tokenizer treats each run of Chinese between punctuation as one
  * token, so Chinese queries match nothing short of the exact full span. A tool
  * that cannot answer the question it advertises is worse than no tool: the model
  * retries a dead end. Semantic recall covers the same intent and reads Chinese
- * correctly.
+ * correctly, and `memory_journal` answers the work-history question from a file
+ * this plugin writes itself.
  *
  * The implementation stays in this module, and `HistoryPort` stays on
  * {@link ToolDeps}, so registering it again is a one-line change once a DSH
@@ -420,6 +541,7 @@ export function sessionSearchTool(deps: ToolDeps) {
 export function registerMemoryTools(deps: ToolDeps & { registerTool: (tool: unknown) => () => void }): void {
   deps.registerTool(memoryUpdateTool(deps))
   deps.registerTool(memoryRecallTool(deps))
+  deps.registerTool(memoryJournalTool(deps))
 }
 
 export { OPERATION_VALUES, SCOPE_VALUES }

@@ -158,6 +158,16 @@ export function memoryMessage(text: string): InjectedMessage {
 export interface MemoryPluginDeps {
   readonly store: HotStore
   readonly logger: MemoryLogger
+  /** Project root, which scopes the journal and names it in tool replies. */
+  readonly projectRoot?: string | undefined
+  /**
+   * Whether to deliver the memory section per step.
+   *
+   * The card has always offered a "inject hot memory into new sessions" switch;
+   * until now nothing read it, so turning it off still injected. Defaults to
+   * true so a caller that never considered the switch keeps today's behaviour.
+   */
+  readonly inject?: boolean | undefined
   /** Cold-memory port; absent until Hindsight is configured. */
   readonly cold?: ColdMemoryPort | undefined
   /** Raw-history port; absent when no session-query backend is mounted. */
@@ -212,24 +222,52 @@ export interface MemoryPlugin {
 }
 
 /**
+ * The block that tells the model to record what it learned.
+ *
+ * Load-bearing since automatic extraction was turned off: the model is now the
+ * only writer, so an incidental "feel free to remember" note leaves memory
+ * empty. It is phrased as a pre-reply checklist with an explicit empty branch,
+ * because the opposite failure — writing something every turn to satisfy the
+ * instruction — is just as bad, and the empty branch is what keeps the two in
+ * balance. The three destinations are named so the model picks the right file
+ * instead of putting a work note into the bounded hot memory.
+ */
+const WRITE_CHECK_TEXT = [
+  '【回复前检查】这是让你自己记录，不是让你复述。',
+  '对照下面几条，命中任何一条就先用工具写下来，再回复：',
+  '- 用户立了规矩或交代了项目约定 → memory_update（scope=project）',
+  '- 用户表达了跨项目稳定的偏好，或本机环境事实 → memory_update（scope=user）',
+  '- 得到可复用的排障结论、外部服务约束、决策理由 → memory_update（scope=cold）',
+  '- 完成了一段实质工作（改代码/修 bug/出文档/定方案）→ memory_journal（action=write）',
+  '都不命中就不要写：空结果正常且常见，不要为了凑数而记录。',
+  '不要记寒暄、临时进度、命令清单、原始输出，也不要记能直接从代码或配置文件读到的内容。',
+].join('\n')
+
+/**
  * Render the hot memory one Agent should receive.
  *
  * The wrapper states the authority rule explicitly: memory is background fact,
  * and live evidence wins. Without it a stale line reads like a current order.
+ *
+ * The result is never empty: the write checklist stands on its own, and a fresh
+ * install with no memory yet is exactly the case that needs to be told how to
+ * start one.
  * @param store - the hot store.
- * @returns the prompt text, empty when nothing is stored.
+ * @returns the prompt text.
  */
 export function memorySectionText(store: HotStore): string {
   const parts: MemorySnapshot[] = store.readAllSync()
   const body = renderHotMemory(parts)
-  if (body === '') return ''
-  return [
-    '以下是你保存的长期记忆，作为背景事实注入。',
-    '它们可能已经过时：当前用户输入、代码现状和实时验证永远优先；',
-    '不要仅凭记忆断言代码或环境的状态。',
-    '',
-    body,
-  ].join('\n')
+  const head = body === ''
+    ? ['目前还没有保存任何长期记忆。']
+    : [
+        '以下是你保存的长期记忆，作为背景事实注入。',
+        '它们可能已经过时：当前用户输入、代码现状和实时验证永远优先；',
+        '不要仅凭记忆断言代码或环境的状态。',
+        '',
+        body,
+      ]
+  return [...head, '', WRITE_CHECK_TEXT].join('\n')
 }
 
 /**
@@ -270,6 +308,10 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
       surface?: ReadonlySet<number>,
     ): InjectedMessage | undefined {
       if (!tracked.has(sessionId)) return undefined
+      // The card's "inject hot memory" switch, honoured at last. It covers the
+      // whole section, including the write checklist: a user who turned
+      // injection off does not want memory text in the prompt at all.
+      if (deps.inject === false) return undefined
       let text: string
       try {
         text = memorySectionText(deps.store)
@@ -307,6 +349,7 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
       registerMemoryTools({
         store: deps.store,
         logger: deps.logger,
+        ...(deps.projectRoot === undefined ? {} : { projectRoot: deps.projectRoot }),
         ...(deps.cold === undefined ? {} : { cold: deps.cold }),
         ...(deps.history === undefined ? {} : { history: deps.history }),
         registerTool: deps.registerTool,
@@ -359,7 +402,7 @@ export const Config = z.object({
   enabled: z.boolean().default(true).description('是否启用记忆编排'),
   hotMemoryEnabled: z.boolean().default(true).description('是否在新会话自动注入热记忆'),
   coldMemoryEnabled: z.boolean().default(false).description('是否启用 Hindsight 冷记忆（需要先配置）'),
-  autoExtractionEnabled: z.boolean().default(true).description('实质回合结束后是否自动提取'),
+  autoExtractionEnabled: z.boolean().default(false).description('实质回合结束后是否自动提取（默认关闭：由主模型用 memory_update 自行记录，避免每轮一次冷调用）'),
   autoRecallEnabled: z.boolean().default(true).description('历史意图是否自动触发召回'),
   userCharLimit: z.number().default(DEFAULT_USER_CHAR_LIMIT).description('用户热记忆字符上限'),
   projectCharLimit: z.number().default(DEFAULT_PROJECT_CHAR_LIMIT).description('项目热记忆字符上限'),
@@ -600,7 +643,12 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
       ? undefined
       : new SessionHistoryAdapter(sessionQuery)
 
-    const extraction = config.autoExtractionEnabled === false
+    // Off unless the user turns it on: a cold extraction call after every
+    // substantive turn re-reads the whole turn to re-derive what the model
+    // already knew while it was working. The model writes with `memory_update`
+    // and `memory_journal` instead; this runner stays available for a user who
+    // wants the safety net back.
+    const extraction = config.autoExtractionEnabled !== true
       ? undefined
       : new ExtractionRunner({
         ledger: new ExtractionLedger(extractionLedgerPath(userRoot)),
@@ -622,6 +670,8 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
       store,
       registerTool: tool => agent.ctx.tools.register(tool as never),
       logger,
+      projectRoot,
+      inject: config.hotMemoryEnabled !== false,
       ...(cold === undefined ? {} : { cold }),
       ...(history === undefined ? {} : { history }),
       ...(extraction === undefined ? {} : { extraction }),
