@@ -113,22 +113,50 @@ describe('agent lifecycle wiring', () => {
 
     const first = plugin.onPreStep('session-a', [])
     expect(first).toBeDefined()
-    // The loop hands back what the session already holds; the same snapshot
-    // must not be appended again, or every step would spend its tokens twice.
-    const second = plugin.onPreStep('session-a', [first?.content[0]?.text ?? ''])
+    // The snapshot is still on the surface, so the same text must not be
+    // appended again: every step would otherwise spend its tokens twice.
+    const second = plugin.onPreStep(
+      'session-a',
+      [{ seq: 1, text: first?.content[0]?.text ?? '' }],
+      new Set([1]),
+    )
     expect(second).toBeUndefined()
   })
 
-  it('injects the new snapshot once the memory changed', async () => {
+  it('does not re-send a merely changed snapshot while the old one is visible', async () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
     await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '起始事实' })
     const plugin = createMemoryPlugin(h.deps)
     plugin.onAgentCreated('session-a', join(root, 'repo'))
 
-    const first = plugin.onPreStep('session-a', [])
+    const first = plugin.onPreStep('session-a', [], new Set([1]))
+    expect(first).toBeDefined()
     await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '后来的事实' })
-    const second = plugin.onPreStep('session-a', [first?.content[0]?.text ?? ''])
+    // The conversation already carries the change: this step saw the write
+    // happen. Re-sending the whole document would spend tokens telling the
+    // model something it watched itself. The next copy is emitted when the
+    // earlier one leaves the surface, not when the file moves.
+    const second = plugin.onPreStep('session-a', [{ seq: 1, text: first?.content[0]?.text ?? '' }], new Set([1]))
+    expect(second).toBeUndefined()
+  })
+
+  it('injects the current snapshot after compaction removed the earlier one', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '起始事实' })
+    const plugin = createMemoryPlugin(h.deps)
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+
+    const first = plugin.onPreStep('session-a', [], new Set([1]))
+    await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '后来的事实' })
+    // Compaction shadowed seq 1; the model now sees only the summary, so the
+    // current memory has to be restored in full.
+    const second = plugin.onPreStep(
+      'session-a',
+      [{ seq: 1, text: first?.content[0]?.text ?? '' }],
+      new Set([20, 21]),
+    )
     expect(second?.content[0]?.text).toContain('后来的事实')
   })
 

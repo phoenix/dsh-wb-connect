@@ -712,6 +712,17 @@ interface MemoryLogger {
   info(message: string): void;
 }
 /**
+ * One memory message this session already committed.
+ *
+ * `seq` is the message's position in the session log, which is what decides
+ * whether it is still visible: compaction shadows a range by appending a
+ * replacement, so the log keeps the event while the surface drops it.
+ */
+interface SeenMemory {
+  readonly seq: number;
+  readonly text: string;
+}
+/**
  * Source kind stamped on every injected memory message.
  *
  * Load-bearing: the injection is recognised on later steps by matching this
@@ -759,13 +770,22 @@ interface MemoryPlugin {
    */
   onAgentCreated(sessionId: string, cwd: string): void;
   /**
-   * Handle `agent/pre-step`: append hot memory for this step, when the session
-   * does not already carry the identical snapshot.
+   * Handle `agent/pre-step`: append hot memory for this step.
+   *
+   * A snapshot is injected only when the model cannot otherwise see the current
+   * memory: nothing was ever injected, the visible snapshot is stale, or
+   * compaction removed it from the surface. A merely changed file does NOT
+   * justify a new copy — the model already watched that change happen in this
+   * conversation, so re-sending the whole document spends tokens to tell it
+   * something it knows. The turn where the change becomes invisible is the
+   * moment memory earns its cost.
    * @param sessionId - the Agent proposing the step.
-   * @param seen - texts of memory messages this session already committed.
-   * @returns the message to admit, or undefined when the memory is unchanged.
+   * @param seen - memory messages this session committed, with positions.
+   * @param surface - positions still visible to the model; when omitted, every
+   *   committed message counts as visible (the conservative reading).
+   * @returns the message to admit, or undefined when a usable snapshot is visible.
    */
-  onPreStep(sessionId: string, seen: readonly string[]): InjectedMessage | undefined;
+  onPreStep(sessionId: string, seen: readonly SeenMemory[], surface?: ReadonlySet<number>): InjectedMessage | undefined;
   /** Handle `agent/turn-stopping`: classify the turn and, if warranted, extract. */
   onTurnStopping(sessionId: string, turnId: number, signals: TurnSignals, evidence: TurnSignals extends never ? never : Omit<TurnEvidence, 'sessionId' | 'turnId'>): Promise<void>;
   /** Handle `agent/disposed`: forget the tracked Agent. */
@@ -775,6 +795,18 @@ interface MemoryPlugin {
   /** Whether an Agent is currently tracked. */
   isTracked(sessionId: string): boolean;
 }
+/**
+ * Whether the model can still see a previously injected snapshot.
+ *
+ * A committed memory message counts as visible when its position is still on
+ * the surface. When the caller cannot name the surface, every committed message
+ * counts: reporting "visible" costs at most one skipped refresh, while guessing
+ * "gone" re-injects the whole document on every step.
+ * @param seen - memory messages the session committed.
+ * @param surface - positions still on the model-visible surface, when known.
+ * @returns true when at least one snapshot remains visible.
+ */
+declare function hasVisibleSnapshot(seen: readonly SeenMemory[], surface?: ReadonlySet<number>): boolean;
 /** Plugin configuration. Cold memory stays off until a user configures it. */
 interface Config {
   /** Whether the memory row runs at all. */
@@ -892,10 +924,14 @@ type PreStepDecision = {
  * `source`, `role`, `id`) — NOT nested under `data.message`, which is how the
  * turn collector reads it. Reading the nested shape alone yields no text at
  * all, and the deduplication then never matches, so every step re-injects.
+ * The position travels with the text because visibility, not content, decides
+ * whether another copy is worth its tokens: compaction shadows a range by
+ * appending a replacement, leaving the committed event in the log while
+ * dropping it from the surface.
  * @param session - the Agent's session.
- * @returns the text of every message this row produced.
+ * @returns every message this row produced, with its log position.
  */
-declare function seenMemoryTexts(session: TurnCollectorSession): string[];
+declare function seenMemoryMessages(session: TurnCollectorSession): SeenMemory[];
 /**
  * Append hot memory to one step, reporting failures without blocking the step.
  * @param agent - the Agent proposing the step.
@@ -922,6 +958,17 @@ interface TurnCollectorSession {
     readonly cwd?: string;
   };
   snapshotEvents: () => readonly unknown[];
+  /**
+   * The model-visible surface, when the session exposes one.
+   *
+   * Compaction never deletes a committed event: it appends a replacement that
+   * shadows a range, so `snapshotEvents()` keeps every message while this view
+   * drops the shadowed ones. Memory reads both — the log for what was said, the
+   * surface for what the model can still see.
+   */
+  readonly surface?: {
+    readonly nodes: readonly number[];
+  } | undefined;
 }
 /** The slice of an Agent this module reads while collecting a turn. */
 interface TurnCollectorAgent {
@@ -1213,4 +1260,4 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, ignoreHint, isGitIgnored, isInsideGitWorkTree, isMemoryCardUpdate, isSubstantive, memoryFilePathFor, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderMemoryDocument, resolveProjectRoot, saveCardConfig, seenMemoryTexts, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isMemoryCardUpdate, isSubstantive, memoryFilePathFor, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderMemoryDocument, resolveProjectRoot, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };

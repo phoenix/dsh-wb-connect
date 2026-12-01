@@ -5,11 +5,13 @@ import { join } from 'node:path'
 import {
   MEMORY_SOURCE_KIND,
   createMemoryPlugin,
-  seenMemoryTexts,
+  hasVisibleSnapshot,
+  seenMemoryMessages,
   withHotMemory,
   type MemoryPluginDeps,
   type PreStepDecision,
   type PreStepPayload,
+  type SeenMemory,
   type TurnCollectorSession,
 } from '../../src/memory/plugin.ts'
 import { HotStore } from '../../src/memory/hot-store.ts'
@@ -51,14 +53,19 @@ function harness(projectRoot: string, userRoot: string): Harness {
 }
 
 /** A session carrying only the events the collector reads. */
-function sessionWith(events: readonly unknown[]): TurnCollectorSession {
-  return { header: { cwd: process.cwd() }, snapshotEvents: () => events }
+function sessionWith(events: readonly unknown[], surface?: readonly number[]): TurnCollectorSession {
+  return {
+    header: { cwd: process.cwd() },
+    snapshotEvents: () => events,
+    ...(surface === undefined ? {} : { surface: { nodes: surface } }),
+  }
 }
 
 /** The durable shape: the message IS `data`, not nested under `data.message`. */
-function committedMemoryEvent(text: string): unknown {
+function committedMemoryEvent(text: string, seq = 1): unknown {
   return {
     type: 'user/message',
+    seq,
     data: {
       id: 'msg-1',
       role: 'user',
@@ -80,9 +87,9 @@ function memoryEvent(text: string): unknown {
   }
 }
 
-function payload(events: readonly unknown[]): PreStepPayload {
+function payload(events: readonly unknown[], surface?: readonly number[]): PreStepPayload {
   return {
-    agent: { id: 'session-a', session: sessionWith(events) },
+    agent: { id: 'session-a', session: sessionWith(events, surface) },
     messages: [],
     turn: 1,
     step: 1,
@@ -92,20 +99,21 @@ function payload(events: readonly unknown[]): PreStepPayload {
 
 const ENTER: () => Promise<PreStepDecision> = () => Promise.resolve({ kind: 'enter', messages: [] })
 
-describe('seenMemoryTexts', () => {
+describe('seenMemoryMessages', () => {
   it('collects only messages this row produced', () => {
     const session = sessionWith([
-      memoryEvent('记忆正文'),
+      { ...(memoryEvent('记忆正文') as object), seq: 7 },
       { type: 'user/message', data: { message: { source: { kind: 'user' }, content: [{ type: 'text', text: '用户原文' }] } } },
       { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '回复' }] } } },
     ])
-    expect(seenMemoryTexts(session)).toEqual(['记忆正文'])
+    expect(seenMemoryMessages(session)).toEqual([{ seq: 7, text: '记忆正文' }])
   })
 
   it('reads the durable shape where the message is the event data itself', () => {
     // This is the shape DSH actually commits: `data.content`, `data.source`,
     // with no `data.message` wrapper. Missing it silently disables dedup.
-    expect(seenMemoryTexts(sessionWith([committedMemoryEvent('落盘的记忆')]))).toEqual(['落盘的记忆'])
+    expect(seenMemoryMessages(sessionWith([committedMemoryEvent('落盘的记忆', 42)])))
+      .toEqual([{ seq: 42, text: '落盘的记忆' }])
   })
 
   it('answers an empty list for an unreadable log', () => {
@@ -115,7 +123,35 @@ describe('seenMemoryTexts', () => {
         throw new Error('log gone')
       },
     }
-    expect(seenMemoryTexts(session)).toEqual([])
+    expect(seenMemoryMessages(session)).toEqual([])
+  })
+
+  it('reports a message without a position as -1 so it never looks visible', () => {
+    expect(seenMemoryMessages(sessionWith([committedMemoryEvent('无位置')]))).toEqual([{ seq: 1, text: '无位置' }])
+    const noSeq = { type: 'user/message', data: (committedMemoryEvent('无位置', 1) as { data: unknown }).data }
+    expect(seenMemoryMessages(sessionWith([noSeq]))).toEqual([{ seq: -1, text: '无位置' }])
+  })
+})
+
+describe('hasVisibleSnapshot', () => {
+  const seen: SeenMemory[] = [{ seq: 5, text: '记忆' }]
+
+  it('treats a committed message as visible when the surface is unknown', () => {
+    // Guessing "gone" would re-inject the whole document on every step.
+    expect(hasVisibleSnapshot(seen)).toBe(true)
+  })
+
+  it('counts a message still on the surface as visible', () => {
+    expect(hasVisibleSnapshot(seen, new Set([5, 9]))).toBe(true)
+  })
+
+  it('counts a shadowed message as gone', () => {
+    // Compaction removed it from the surface; the log still holds it.
+    expect(hasVisibleSnapshot(seen, new Set([9, 10]))).toBe(false)
+  })
+
+  it('reports nothing visible before the first injection', () => {
+    expect(hasVisibleSnapshot([], new Set([1]))).toBe(false)
   })
 })
 
@@ -151,12 +187,36 @@ describe('withHotMemory', () => {
     const decision = await withHotMemory(
       { id: 'session-a' },
       plugin,
-      payload([committedMemoryEvent(text)]),
+      // Position 1 is on the surface, so the copy is still readable.
+      payload([committedMemoryEvent(text, 1)], [1, 2]),
       ENTER,
       h.deps.logger,
     )
     const messages = decision.kind === 'enter' ? decision.messages : []
     expect(messages).toHaveLength(0)
+  })
+
+  it('re-injects once compaction shadows the previous snapshot', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '起始事实' })
+    const plugin = createMemoryPlugin(h.deps)
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+
+    const first = plugin.onPreStep('session-a', [], new Set([1]))
+    const text = first?.content[0]?.text ?? ''
+    // The message stays in the log at seq 1, but the surface now starts at 9:
+    // compaction replaced the range that held it, so the model can no longer
+    // read it and the snapshot has to be restored.
+    const decision = await withHotMemory(
+      { id: 'session-a' },
+      plugin,
+      payload([committedMemoryEvent(text, 1)], [9, 10]),
+      ENTER,
+      h.deps.logger,
+    )
+    const messages = decision.kind === 'enter' ? decision.messages : []
+    expect(messages).toHaveLength(1)
   })
 
   it('leaves a rejected step rejected instead of injecting into it', async () => {

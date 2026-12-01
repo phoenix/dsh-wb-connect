@@ -8,11 +8,12 @@
  */
 
 export { apply, name, Config, ConfigSchema, cardConfig, cardPaths, collectTurn, countExtractions, saveCardConfig } from './plugin.ts'
-export { MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, memoryMessage, seenMemoryTexts, withHotMemory } from './plugin.ts'
+export { MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, hasVisibleSnapshot, memoryMessage, seenMemoryMessages, withHotMemory } from './plugin.ts'
 export type {
   InjectedMessage,
   PreStepDecision,
   PreStepPayload,
+  SeenMemory,
   StagedMessage,
   TurnCollectorAgent,
   TurnCollectorSession,

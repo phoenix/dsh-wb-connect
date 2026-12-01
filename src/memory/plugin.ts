@@ -99,6 +99,18 @@ export interface MemoryLogger {
 }
 
 /**
+ * One memory message this session already committed.
+ *
+ * `seq` is the message's position in the session log, which is what decides
+ * whether it is still visible: compaction shadows a range by appending a
+ * replacement, so the log keeps the event while the surface drops it.
+ */
+export interface SeenMemory {
+  readonly seq: number
+  readonly text: string
+}
+
+/**
  * Source kind stamped on every injected memory message.
  *
  * Load-bearing: the injection is recognised on later steps by matching this
@@ -169,13 +181,26 @@ export interface MemoryPlugin {
    */
   onAgentCreated(sessionId: string, cwd: string): void
   /**
-   * Handle `agent/pre-step`: append hot memory for this step, when the session
-   * does not already carry the identical snapshot.
+   * Handle `agent/pre-step`: append hot memory for this step.
+   *
+   * A snapshot is injected only when the model cannot otherwise see the current
+   * memory: nothing was ever injected, the visible snapshot is stale, or
+   * compaction removed it from the surface. A merely changed file does NOT
+   * justify a new copy — the model already watched that change happen in this
+   * conversation, so re-sending the whole document spends tokens to tell it
+   * something it knows. The turn where the change becomes invisible is the
+   * moment memory earns its cost.
    * @param sessionId - the Agent proposing the step.
-   * @param seen - texts of memory messages this session already committed.
-   * @returns the message to admit, or undefined when the memory is unchanged.
+   * @param seen - memory messages this session committed, with positions.
+   * @param surface - positions still visible to the model; when omitted, every
+   *   committed message counts as visible (the conservative reading).
+   * @returns the message to admit, or undefined when a usable snapshot is visible.
    */
-  onPreStep(sessionId: string, seen: readonly string[]): InjectedMessage | undefined
+  onPreStep(
+    sessionId: string,
+    seen: readonly SeenMemory[],
+    surface?: ReadonlySet<number>,
+  ): InjectedMessage | undefined
   /** Handle `agent/turn-stopping`: classify the turn and, if warranted, extract. */
   onTurnStopping(sessionId: string, turnId: number, signals: TurnSignals, evidence: TurnSignals extends never ? never : Omit<TurnEvidence, 'sessionId' | 'turnId'>): Promise<void>
   /** Handle `agent/disposed`: forget the tracked Agent. */
@@ -208,6 +233,25 @@ export function memorySectionText(store: HotStore): string {
 }
 
 /**
+ * Whether the model can still see a previously injected snapshot.
+ *
+ * A committed memory message counts as visible when its position is still on
+ * the surface. When the caller cannot name the surface, every committed message
+ * counts: reporting "visible" costs at most one skipped refresh, while guessing
+ * "gone" re-injects the whole document on every step.
+ * @param seen - memory messages the session committed.
+ * @param surface - positions still on the model-visible surface, when known.
+ * @returns true when at least one snapshot remains visible.
+ */
+export function hasVisibleSnapshot(
+  seen: readonly SeenMemory[],
+  surface?: ReadonlySet<number>,
+): boolean {
+  if (surface === undefined) return seen.length > 0
+  return seen.some(message => surface.has(message.seq))
+}
+
+/**
  * Build the plugin.
  * @param deps - host services and the hot store.
  * @returns lifecycle hooks and tool registration.
@@ -220,7 +264,11 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
       tracked.set(sessionId, { projectRoot: resolveProjectRoot(cwd) })
     },
 
-    onPreStep(sessionId: string, seen: readonly string[]): InjectedMessage | undefined {
+    onPreStep(
+      sessionId: string,
+      seen: readonly SeenMemory[],
+      surface?: ReadonlySet<number>,
+    ): InjectedMessage | undefined {
       if (!tracked.has(sessionId)) return undefined
       let text: string
       try {
@@ -231,9 +279,14 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
         )
         return undefined
       }
-      // Empty memory adds nothing, and an unchanged snapshot would only spend
-      // tokens: DSH keeps the earlier message in history either way.
-      if (text === '' || seen.includes(text)) return undefined
+      // Empty memory adds nothing.
+      if (text === '') return undefined
+      // A fresh copy is worth its tokens only when the model cannot see the
+      // current one. Two cases qualify: nothing was injected yet, or every
+      // injected copy has left the visible surface (compaction shadowed it).
+      // A changed file alone does not: the conversation already carries the
+      // change, so the next snapshot can wait until it is actually needed.
+      if (hasVisibleSnapshot(seen, surface)) return undefined
       return memoryMessage(text)
     },
 
@@ -641,15 +694,20 @@ function stagedText(content: unknown): string {
  * `source`, `role`, `id`) — NOT nested under `data.message`, which is how the
  * turn collector reads it. Reading the nested shape alone yields no text at
  * all, and the deduplication then never matches, so every step re-injects.
+ * The position travels with the text because visibility, not content, decides
+ * whether another copy is worth its tokens: compaction shadows a range by
+ * appending a replacement, leaving the committed event in the log while
+ * dropping it from the surface.
  * @param session - the Agent's session.
- * @returns the text of every message this row produced.
+ * @returns every message this row produced, with its log position.
  */
-export function seenMemoryTexts(session: TurnCollectorSession): string[] {
-  const texts: string[] = []
+export function seenMemoryMessages(session: TurnCollectorSession): SeenMemory[] {
+  const messages: SeenMemory[] = []
   for (const raw of readEvents(session)) {
     if (typeof raw !== 'object' || raw === null) continue
     const event = raw as {
       type?: string
+      seq?: unknown
       data?: { message?: StagedMessage; content?: unknown; source?: { kind?: string } }
     }
     if (event.type !== 'user/message') continue
@@ -661,9 +719,12 @@ export function seenMemoryTexts(session: TurnCollectorSession): string[] {
     const source = nested?.source ?? data.source
     if (source?.kind !== MEMORY_SOURCE_KIND) continue
     const text = stagedText(nested?.content ?? data.content)
-    if (text !== '') texts.push(text)
+    if (text === '') continue
+    // An event without a numeric position cannot be matched against the
+    // surface, so it is reported as position -1 and never counted as visible.
+    messages.push({ seq: typeof event.seq === 'number' ? event.seq : -1, text })
   }
-  return texts
+  return messages
 }
 
 /**
@@ -685,7 +746,11 @@ export async function withHotMemory(
   const decision = await next()
   if (decision.kind === 'reject') return decision
   try {
-    const injected = plugin.onPreStep(agent.id, seenMemoryTexts(payload.agent.session))
+    const injected = plugin.onPreStep(
+      agent.id,
+      seenMemoryMessages(payload.agent.session),
+      surfacePositions(payload.agent.session),
+    )
     if (injected === undefined) return decision
     return { ...decision, messages: [...decision.messages, injected] }
   } catch (error) {
@@ -694,6 +759,24 @@ export async function withHotMemory(
     )
     return decision
   }
+}
+
+/**
+ * Read the event positions the model can currently see.
+ *
+ * `Session.surface.nodes` is the message-producing view in model order, so a
+ * committed memory message whose position is absent has been shadowed by
+ * compaction even though the log still holds it. A session without a surface
+ * (an older stub, or a test double) answers `undefined`, which makes every
+ * committed message count as visible.
+ * @param session - the Agent's session.
+ * @returns the visible positions, or undefined when the session exposes none.
+ */
+function surfacePositions(session: TurnCollectorSession): ReadonlySet<number> | undefined {
+  const surface = (session as { surface?: { nodes?: unknown } }).surface
+  const nodes = surface?.nodes
+  if (!Array.isArray(nodes)) return undefined
+  return new Set(nodes.filter((node): node is number => typeof node === 'number'))
 }
 
 /**
@@ -708,6 +791,15 @@ export async function withHotMemory(
 export interface TurnCollectorSession {
   readonly header: { readonly cwd?: string }
   snapshotEvents: () => readonly unknown[]
+  /**
+   * The model-visible surface, when the session exposes one.
+   *
+   * Compaction never deletes a committed event: it appends a replacement that
+   * shadows a range, so `snapshotEvents()` keeps every message while this view
+   * drops the shadowed ones. Memory reads both — the log for what was said, the
+   * surface for what the model can still see.
+   */
+  readonly surface?: { readonly nodes: readonly number[] } | undefined
 }
 
 /** The slice of an Agent this module reads while collecting a turn. */
