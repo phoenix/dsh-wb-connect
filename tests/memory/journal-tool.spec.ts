@@ -39,6 +39,22 @@ async function call(root: string, args: Record<string, unknown>) {
 }
 
 describe('memory_journal write', () => {
+  it('states the constraints the model needs at the moment it writes', async () => {
+    const root = scratch()
+    const tool = issue(root)
+    // The tool description is what the model reads while holding the note in
+    // mind, so the secret ban and the "does not replace the reply" clause have
+    // to live here too, not only in the injected checklist.
+    expect(tool.description).toMatch(/密钥|Token/)
+    expect(tool.description).toContain('不能替代回复')
+    expect(tool.description).toContain('重构')
+    expect(tool.description).toContain('没有实质工作就不要写')
+    // The pitfall rule has to reach the tool too: this is the description the
+    // model reads while actually writing, which is later than the injection.
+    expect(tool.description).toContain('参数用错')
+    expect(tool.description).toContain('不是第一次')
+  })
+
   it('appends the note to today\'s file and reports where it went', async () => {
     const root = scratch()
     const value = await call(root, { action: 'write', title: '修了窗口 bug', body: '按 turn/start 定位。' })

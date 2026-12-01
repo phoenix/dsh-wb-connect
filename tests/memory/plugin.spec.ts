@@ -63,6 +63,65 @@ describe('hot memory prompt section', () => {
     expect(text).toContain('还没有保存任何长期记忆')
   })
 
+  it('forbids secrets in a free-text note, even on request', () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    // A journal is free text, so nothing but this line stands between a model
+    // and a pasted token. WorkBuddy states the ban "even if the user asks", and
+    // that clause is exactly the one a model will otherwise reason its way past.
+    const text = memorySectionText(h.deps.store)
+    expect(text).toMatch(/密钥|Token|口令/)
+    expect(text).toContain('用户明确要求也不行')
+  })
+
+  it('says a log note supplements the reply rather than replacing it', () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    // Without this a model logs first, considers itself reported, and answers
+    // with a summary of its own log.
+    expect(memorySectionText(h.deps.store)).toContain('不能替代回复')
+  })
+
+  it('counts refactoring and new work as substantive, not only bug fixes', () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('重构')
+    expect(text).toContain('新建或改造功能')
+  })
+
+  it('does not suppress facts merely because the code already states them', () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    // That rule belongs to extraction, where it stops duplicate facts. In a
+    // journal it would drop the only thing a journal can hold: why the code
+    // changed. Keeping it here would quietly reduce every entry to a changelog.
+    expect(memorySectionText(h.deps.store)).not.toContain('从代码或配置文件直接读到')
+  })
+
+  it('logs an avoidable scripting mistake without logging noise', () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    // Two rules that look contradictory: "record the pitfalls" and "skip
+    // incidental runtime details". They only coexist if the checklist draws the
+    // line, so pin the line rather than the prose around it.
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('参数用错')
+    expect(text).toContain('网络抖动')
+    expect(text).toContain('偶发的运行时细节')
+  })
+
+  it('promotes a repeated pitfall to memory instead of leaving it in the log', () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    // A journal entry is cheap and stays local to one day. Once the same slip
+    // happens again, keeping it in the log means the next session reads a
+    // different day's file, or none.
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('不是第一次')
+    expect(text).toContain('scope=cold')
+  })
+
   it('renders the user and project scopes in one bounded section', async () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
