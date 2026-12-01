@@ -21,6 +21,7 @@ import {
   journalDate,
   listJournalDates,
   readJournal,
+  retireJournalDays,
 } from './journal.ts'
 import type { MemoryLogger } from './plugin.ts'
 import type { HotStore } from './hot-store.ts'
@@ -338,14 +339,17 @@ export function memoryJournalTool(deps: ToolDeps) {
       '任何情况下都不要把密钥、Token、口令、连接串原文写进日志，用户明确要求也不行。',
       'action=read：用户问起本项目以前的工作时使用；按日期范围和关键词取，不指定就返回最近的。',
       '这是工作流水，不是提炼后的事实：要稳定结论用 memory_recall，要长期规则用 memory_update。',
+      'action=retire：提炼完成之后删掉这些日志。只在注入的提醒点名了具体日期、或用户明确要求时使用，',
+      '不要自行决定删除还没提炼过的日志；删除前必须确认其中值得留的内容已经写进记忆。',
     ].join(''),
     parameters: {
-      action: { type: 'string', enum: ['write', 'read'], required: true, description: 'write 追加一条，read 读取' },
+      action: { type: 'string', enum: ['write', 'read', 'retire'], required: true, description: 'write 追加一条，read 读取，retire 删掉已提炼的日期' },
       title: { type: 'string', description: 'write 时的小标题，一句话说清这段工作做了什么' },
       body: { type: 'string', description: 'write 时的正文：成果、验证结论、未解决的后续、踩过的坑与绕法；不要写密钥和原始输出' },
       since: { type: 'string', description: 'read 时只取该日期及之后，格式 YYYY-MM-DD' },
       until: { type: 'string', description: 'read 时只取该日期及之前，格式 YYYY-MM-DD' },
       contains: { type: 'string', description: 'read 时只取正文包含该文本的日期，不区分大小写' },
+      dates: { type: 'array', description: 'retire 时要删除的日期，格式 YYYY-MM-DD；只接受已经提炼完成、由注入提醒点名的日期' },
     },
     output: {
       schema: {
@@ -386,6 +390,53 @@ export function memoryJournalTool(deps: ToolDeps) {
       }
       if (deps.projectRoot === undefined) {
         return { ok: false, action: 'read', detail: '当前目录不属于任何项目，没有工作日志可读。', days: 0, markdown: '' }
+      }
+      if (args.action === 'retire') {
+        const dates = (Array.isArray(args.dates) ? args.dates : [])
+          .map(date => String(date).trim())
+          .filter(date => date !== '')
+        if (dates.length === 0) {
+          return { ok: false, action: 'retire', detail: 'retire 需要 dates，且至少给一个日期。', days: 0, markdown: '' }
+        }
+        const today = journalDate(new Date())
+        const future = dates.filter(date => !/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= today)
+        if (future.length > 0) {
+          // Today's log is the one still being appended to, so it is never a
+          // distillation target; anything later is a typo or a guess. Both are
+          // refused wholesale rather than filtered, because a reply that says
+          // "partly done" invites the model to assume the rest went through.
+          return {
+            ok: false,
+            action: 'retire',
+            detail: `没有删除任何日志：这些日期不合法或不是过去的日期 —— ${future.join('、')}。日志只保留到今天，请只给提醒里点名的过去日期。`,
+            days: 0,
+            markdown: '',
+          }
+        }
+        const known = await listJournalDates(deps.projectRoot)
+        const present = dates.filter(date => known.includes(date))
+        const missing = dates.filter(date => !known.includes(date))
+        if (present.length === 0) {
+          return {
+            ok: false,
+            action: 'retire',
+            detail: `没有删除任何日志：${dates.join('、')} 都不在工作日志里，可能已经删过了。`,
+            days: 0,
+            markdown: '',
+          }
+        }
+        const result = await retireJournalDays(deps.projectRoot, present)
+        return {
+          ok: result.failed.length === 0,
+          action: 'retire',
+          days: result.removed.length,
+          markdown: '',
+          detail: [
+            result.removed.length === 0 ? '' : `已删除 ${result.removed.length} 天日志：${result.removed.join('、')}。`,
+            missing.length === 0 ? '' : `${missing.join('、')} 本来就不存在，已跳过。`,
+            result.failed.length === 0 ? '' : `这些日期删除失败，文件仍在：${result.failed.join('、')}。`,
+          ].filter(line => line !== '').join('\n'),
+        }
       }
       const known = await listJournalDates(deps.projectRoot)
       if (known.length === 0) {

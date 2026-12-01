@@ -8,9 +8,11 @@ import {
   journalDate,
   journalDirFor,
   journalFilePath,
+  journalIndexSync,
   listJournalDates,
   readJournal,
   renderJournalEntry,
+  retireJournalDays,
 } from '../../src/memory/journal.ts'
 
 /**
@@ -35,6 +37,12 @@ function cleanup(): void {
 /** A date at a fixed local time, so the file stem is not a moving target. */
 function at(year: number, month: number, day: number, hour = 10, minute = 30): Date {
   return new Date(year, month - 1, day, hour, minute, 0, 0)
+}
+
+/** Place one day file directly, without going through the append path. */
+function writeDay(root: string, date: string, body: string): void {
+  mkdirSync(journalDirFor(root), { recursive: true })
+  writeFileSync(join(journalDirFor(root), `${date}.md`), `# ${date}\n\n${body}\n`, 'utf8')
 }
 
 describe('journal paths', () => {
@@ -194,6 +202,87 @@ describe('renderJournalEntry', () => {
   })
 })
 
+describe('journalIndexSync', () => {
+  it('reports counts, span, and character total without reading bodies', () => {
+    const root = scratch()
+    writeDay(root, '2026-11-01', '老的一天')
+    writeDay(root, '2026-11-20', '近的一天')
+    const index = journalIndexSync(root, new Date(2026, 11, 1), 30)
+    expect(index.days).toBe(2)
+    expect(index.oldest).toBe('2026-11-01')
+    expect(index.newest).toBe('2026-11-20')
+    expect(index.totalChars).toBeGreaterThan(0)
+  })
+
+  it('marks days at or past the retention cut as stale, oldest first', () => {
+    const root = scratch()
+    writeDay(root, '2026-10-01', 'a')
+    writeDay(root, '2026-10-31', 'b')
+    writeDay(root, '2026-11-02', 'c')
+    writeDay(root, '2026-11-30', 'd')
+    // On 2026-12-01 a 30-day window cuts at 2026-11-01, so both October days
+    // are stale and November is not.
+    const index = journalIndexSync(root, new Date(2026, 11, 1), 30)
+    expect(index.stale).toEqual(['2026-10-01', '2026-10-31'])
+  })
+
+  it('treats the cut-off day itself as stale', () => {
+    const root = scratch()
+    writeDay(root, '2026-11-01', 'boundary')
+    const index = journalIndexSync(root, new Date(2026, 11, 1), 30)
+    // A day exactly 30 days old has stopped changing, which is the whole point
+    // of the window; leaving it current for one more day would only defer it.
+    expect(index.stale).toEqual(['2026-11-01'])
+  })
+
+  it('reports an empty journal rather than throwing when nothing is on disk', () => {
+    const root = scratch()
+    const index = journalIndexSync(root, new Date(2026, 11, 1), 30)
+    expect(index).toEqual({ days: 0, totalChars: 0, stale: [] })
+  })
+
+  it('ignores files that are not journal days', () => {
+    const root = scratch()
+    writeDay(root, '2026-10-01', 'stale')
+    const dir = journalDirFor(root)
+    writeFileSync(join(dir, 'notes.md'), 'x')
+    writeFileSync(join(dir, '2026-10-01.md.bak'), 'x')
+    const index = journalIndexSync(root, new Date(2026, 11, 1), 30)
+    expect(index.days).toBe(1)
+    expect(index.stale).toEqual(['2026-10-01'])
+  })
+})
+
+describe('retireJournalDays', () => {
+  it('removes exactly the named days and leaves the rest', async () => {
+    const root = scratch()
+    writeDay(root, '2026-10-01', 'a')
+    writeDay(root, '2026-10-02', 'b')
+    writeDay(root, '2026-11-30', 'c')
+    const result = await retireJournalDays(root, ['2026-10-01'])
+    expect(result.removed).toEqual(['2026-10-01'])
+    expect(result.failed).toEqual([])
+    expect(await listJournalDates(root)).toEqual(['2026-11-30', '2026-10-02'])
+  })
+
+  it('refuses anything that is not a plain YYYY-MM-DD date', async () => {
+    const root = scratch()
+    writeDay(root, '2026-10-01', 'a')
+    // The one destructive call in the module must not be steerable outside the
+    // journal directory, so traversal and globs are rejected before any unlink.
+    const result = await retireJournalDays(root, ['../MEMORY.md', '2026-10-01.md', '*'])
+    expect(result.removed).toEqual([])
+    expect(result.failed).toEqual(['../MEMORY.md', '2026-10-01.md', '*'])
+    expect(await listJournalDates(root)).toEqual(['2026-10-01'])
+  })
+
+  it('reports a missing day as failed instead of throwing', async () => {
+    const root = scratch()
+    const result = await retireJournalDays(root, ['2026-10-01'])
+    expect(result.removed).toEqual([])
+    expect(result.failed).toEqual(['2026-10-01'])
+  })
+})
 describe('cleanup', () => {
   it('removes every scratch directory after the suite', () => {
     cleanup()

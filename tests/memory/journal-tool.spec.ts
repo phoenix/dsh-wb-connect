@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryJournalTool } from '../../src/memory/tools.ts'
-import { journalFilePath } from '../../src/memory/journal.ts'
+import { journalDate, journalDirFor, journalFilePath, listJournalDates } from '../../src/memory/journal.ts'
 import { HotStore } from '../../src/memory/hot-store.ts'
 
 /**
@@ -31,6 +31,12 @@ function issue(root: string) {
     logger: { warn: vi.fn(), info: vi.fn() },
     projectRoot: root,
   })
+}
+
+/** Place one day file directly, without going through the append path. */
+function writeDayFile(root: string, date: string): void {
+  mkdirSync(journalDirFor(root), { recursive: true })
+  writeFileSync(join(journalDirFor(root), `${date}.md`), `# ${date}\n\n旧记录\n`, 'utf8')
 }
 
 /** Run one call the way the executor would: validated args in, value out. */
@@ -119,5 +125,63 @@ describe('cleanup', () => {
   it('removes every scratch directory after the suite', () => {
     cleanup()
     expect(CLEANUP).toEqual([])
+  })
+})
+describe('memory_journal retire', () => {
+  it('deletes the named past days and reports them', async () => {
+    const root = scratch()
+    writeDayFile(root, '2026-10-01')
+    writeDayFile(root, '2026-10-02')
+    writeDayFile(root, '2026-10-03')
+    const value = await call(root, { action: 'retire', dates: ['2026-10-01', '2026-10-02'] })
+    expect(value.ok).toBe(true)
+    expect(value.days).toBe(2)
+    expect(String(value.detail)).toContain('已删除 2 天')
+    expect(await listJournalDates(root)).toEqual(['2026-10-03'])
+  })
+
+  it('refuses today, because that file is still being appended to', async () => {
+    const root = scratch()
+    await call(root, { action: 'write', title: '今天', body: '正在做的事' })
+    const today = journalDate(new Date())
+    const value = await call(root, { action: 'retire', dates: [today] })
+    // Today is never a distillation target: its work may still be running, and
+    // a distilled log is deleted, so deleting it here would lose the day.
+    expect(value.ok).toBe(false)
+    expect(String(value.detail)).toContain('没有删除任何日志')
+    expect(await listJournalDates(root)).toEqual([today])
+  })
+
+  it('refuses the whole batch when one date is malformed', async () => {
+    const root = scratch()
+    writeDayFile(root, '2026-10-01')
+    const value = await call(root, { action: 'retire', dates: ['2026-10-01', '../../MEMORY'] })
+    // Partial success would read as success: the model would report the batch
+    // as done while one file survived. Refusing wholesale is unambiguous.
+    expect(value.ok).toBe(false)
+    expect(await listJournalDates(root)).toEqual(['2026-10-01'])
+  })
+
+  it('says plainly that a day was already gone', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'retire', dates: ['2026-10-01'] })
+    expect(value.ok).toBe(false)
+    expect(String(value.detail)).toContain('都不在工作日志里')
+  })
+
+  it('requires at least one date', async () => {
+    const root = scratch()
+    const value = await call(root, { action: 'retire' })
+    expect(value.ok).toBe(false)
+    expect(String(value.detail)).toContain('至少给一个')
+  })
+
+  it('tells the model when retire is allowed, and that it is not free rein', async () => {
+    const tool = issue(scratch())
+    // Retirement is destructive and irreversible, so the description has to both
+    // advertise it (the notice names it) and bound it to the named window.
+    expect(tool.description).toContain('action=retire')
+    expect(tool.description).toContain('注入的提醒点名了具体日期')
+    expect(tool.description).toContain('不要自行决定删除还没提炼过的日志')
   })
 })

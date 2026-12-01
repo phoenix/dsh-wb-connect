@@ -259,6 +259,193 @@ declare class HotStore {
  */
 declare function renderHotMemory(parts: readonly MemorySnapshot[]): string;
 //#endregion
+//#region src/memory/journal.d.ts
+/**
+ * The project journal: an append-only daily log beside the hot memory.
+ *
+ * Hot memory is a bounded document with a hard character budget, so it can only
+ * hold the conclusions that survived distillation. Work in progress, the reason
+ * a decision was made, and what is still broken do not fit there, which is why
+ * they used to disappear with the session. The journal is where they go: one
+ * Markdown file per calendar day, appended to, never rewritten.
+ *
+ * A journal is plain Markdown on disk, so the model can read it with the
+ * ordinary file tools; {@link readJournal} additionally backs a dedicated tool
+ * that returns only the matching days, which keeps a search from costing the
+ * tokens of every log ever written.
+ *
+ * @module memory/journal
+ */
+/** Directory name of the journal inside the memory directory. */
+declare const JOURNAL_DIR_NAME = "journal";
+/** Default number of characters one journal read returns. */
+declare const DEFAULT_JOURNAL_CHAR_BUDGET = 4000;
+/**
+ * Default age at which a journal day is due for distillation, in days.
+ *
+ * Matches the maintenance rule the model is told about: anything older than a
+ * month has stopped changing and its surviving conclusions belong in the hot
+ * memory, which is bounded, instead of in an ever-growing pile of day files.
+ */
+declare const DEFAULT_JOURNAL_RETENTION_DAYS = 30;
+/**
+ * Absolute path of the journal directory for one project.
+ * @param projectRoot - the Git work tree root (or the session directory).
+ * @returns the directory holding `YYYY-MM-DD.md` files.
+ */
+declare function journalDirFor(projectRoot: string): string;
+/**
+ * Format a date as the journal file stem.
+ *
+ * Uses the local calendar day on purpose: a log belongs to the day the work
+ * happened for the person doing it, not to the UTC day that may have already
+ * rolled over in the evening.
+ * @param date - the moment to name.
+ * @returns `YYYY-MM-DD`.
+ */
+declare function journalDate(date: Date): string;
+/**
+ * Absolute path of one day's journal file.
+ * @param projectRoot - the project root.
+ * @param date - the day to address.
+ * @returns the file path.
+ */
+declare function journalFilePath(projectRoot: string, date: Date): string;
+/**
+ * Whether a file name is a journal entry this module wrote.
+ * @param name - a directory entry name.
+ * @returns true for `YYYY-MM-DD.md`.
+ */
+declare function isJournalFile(name: string): boolean;
+/** One appended note. */
+interface JournalEntry {
+  /** Heading placed above the note, e.g. the work item. */
+  readonly title: string;
+  /** The note body; blank lines are preserved. */
+  readonly body: string;
+}
+/**
+ * Render one entry as the lines appended to today's file.
+ *
+ * The day heading is written by {@link appendJournal} so a file created at
+ * midnight is not mistaken for an empty one; an entry only contributes its own
+ * heading and body.
+ * @param entry - the note.
+ * @param at - the moment, for the time stamp.
+ * @returns the block to append.
+ */
+declare function renderJournalEntry(entry: JournalEntry, at: Date): string;
+/**
+ * Append one entry to a day's journal, creating the file when needed.
+ *
+ * Append-only is enforced rather than promised: the existing file is never
+ * rewritten, so a bad entry costs one line instead of the day's history. A
+ * file-locked `appendFile` keeps two concurrent Agents from interleaving their
+ * writes inside one entry.
+ * @param projectRoot - the project root.
+ * @param at - the moment to log, which also picks the file.
+ * @param entry - the note.
+ * @returns the path written to and the file's length afterwards.
+ */
+declare function appendJournal(projectRoot: string, at: Date, entry: JournalEntry): Promise<{
+  path: string;
+  length: number;
+}>;
+/** One journal day, as a reader sees it. */
+interface JournalDay {
+  /** The `YYYY-MM-DD` stem, which is also the sort key. */
+  readonly date: string;
+  /** The whole day's Markdown. */
+  readonly markdown: string;
+}
+/**
+ * List the journal days present on disk, newest first.
+ * @param projectRoot - the project root.
+ * @returns dates in descending order; empty when no journal exists.
+ */
+declare function listJournalDates(projectRoot: string): Promise<string[]>;
+/** A query against the journal. */
+interface JournalQuery {
+  /** Only days at or after this date (`YYYY-MM-DD`), inclusive. */
+  readonly since?: string | undefined;
+  /** Only days at or before this date (`YYYY-MM-DD`), inclusive. */
+  readonly until?: string | undefined;
+  /** When set, keep only days containing this text, case-insensitively. */
+  readonly contains?: string | undefined;
+  /** Hard cap on returned characters. */
+  readonly limit?: number | undefined;
+}
+/** What one journal read produced. */
+interface JournalReadResult {
+  /** Matched days, newest first. */
+  readonly days: readonly JournalDay[];
+  /** Total journal days on disk, before filtering. */
+  readonly total: number;
+  /** Whether the character budget cut the result short. */
+  readonly truncated: boolean;
+  /** The query's text form, echoed so the reply can state what ran. */
+  readonly described: string;
+}
+/**
+ * Read the journal days a query selects.
+ *
+ * Newest first and bounded by characters, because the caller is a model whose
+ * next request carries whatever this returns. When the budget cannot hold the
+ * newest matching day whole, the reply is truncated and says so: a silently
+ * clipped log reads like the day simply ended there.
+ * @param projectRoot - the project root.
+ * @param query - the selection.
+ * @returns matched days plus what the bound did.
+ */
+declare function readJournal(projectRoot: string, query?: JournalQuery): Promise<JournalReadResult>;
+/** One directory read of the journal, as the prompt builder sees it. */
+interface JournalIndex {
+  /** Total journal days on disk. */
+  readonly days: number;
+  /** Oldest day on disk, or undefined when there is no journal. */
+  readonly oldest?: string | undefined;
+  /** Newest day on disk, or undefined when there is no journal. */
+  readonly newest?: string | undefined;
+  /** Total characters across every day, cheap to compute from file sizes. */
+  readonly totalChars: number;
+  /** Days older than the retention window, oldest first. */
+  readonly stale: readonly string[];
+}
+/**
+ * Summarise the journal for the prompt, synchronously and without reading bodies.
+ *
+ * Synchronous because the caller builds a prompt inside a step hook that cannot
+ * await: a `readdir` plus `stat` per file is the cheapest thing that can run
+ * there. Bodies are deliberately not read — their size is enough to decide
+ * whether the pile has grown past what one read can carry, and the model reads
+ * the bodies itself when it distils them.
+ *
+ * The retention cut compares date strings, which is exact for `YYYY-MM-DD` and
+ * immune to the time-zone arithmetic a `Date` comparison would drag in: a day is
+ * stale once its own label is at or before the label of the cut-off day.
+ * @param projectRoot - the project root.
+ * @param now - the current moment, for the retention cut.
+ * @param retentionDays - how many days a journal day stays current.
+ * @returns the summary; an unreadable directory reports an empty journal.
+ */
+declare function journalIndexSync(projectRoot: string, now: Date, retentionDays?: number): JournalIndex;
+/**
+ * Delete distilled journal days.
+ *
+ * Every date is validated against the journal file pattern and resolved inside
+ * the journal directory before anything is removed, so the one destructive
+ * operation in this module cannot be steered outside it. A failed deletion is
+ * reported per date instead of aborting the batch: the memory write it followed
+ * already succeeded, and a day that survives is merely distilled twice.
+ * @param projectRoot - the project root.
+ * @param dates - `YYYY-MM-DD` stems to remove.
+ * @returns the dates removed and the dates that could not be.
+ */
+declare function retireJournalDays(projectRoot: string, dates: readonly string[]): Promise<{
+  removed: string[];
+  failed: string[];
+}>;
+//#endregion
 //#region src/memory/tools.d.ts
 /** Scope names the model may pass, mapped onto the hot store's scopes. */
 declare const SCOPE_VALUES: readonly ["user", "project", "cold"];
@@ -1274,136 +1461,4 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-//#region src/memory/journal.d.ts
-/**
- * The project journal: an append-only daily log beside the hot memory.
- *
- * Hot memory is a bounded document with a hard character budget, so it can only
- * hold the conclusions that survived distillation. Work in progress, the reason
- * a decision was made, and what is still broken do not fit there, which is why
- * they used to disappear with the session. The journal is where they go: one
- * Markdown file per calendar day, appended to, never rewritten.
- *
- * A journal is plain Markdown on disk, so the model can read it with the
- * ordinary file tools; {@link readJournal} additionally backs a dedicated tool
- * that returns only the matching days, which keeps a search from costing the
- * tokens of every log ever written.
- *
- * @module memory/journal
- */
-/** Directory name of the journal inside the memory directory. */
-declare const JOURNAL_DIR_NAME = "journal";
-/** Default number of characters one journal read returns. */
-declare const DEFAULT_JOURNAL_CHAR_BUDGET = 4000;
-/**
- * Absolute path of the journal directory for one project.
- * @param projectRoot - the Git work tree root (or the session directory).
- * @returns the directory holding `YYYY-MM-DD.md` files.
- */
-declare function journalDirFor(projectRoot: string): string;
-/**
- * Format a date as the journal file stem.
- *
- * Uses the local calendar day on purpose: a log belongs to the day the work
- * happened for the person doing it, not to the UTC day that may have already
- * rolled over in the evening.
- * @param date - the moment to name.
- * @returns `YYYY-MM-DD`.
- */
-declare function journalDate(date: Date): string;
-/**
- * Absolute path of one day's journal file.
- * @param projectRoot - the project root.
- * @param date - the day to address.
- * @returns the file path.
- */
-declare function journalFilePath(projectRoot: string, date: Date): string;
-/**
- * Whether a file name is a journal entry this module wrote.
- * @param name - a directory entry name.
- * @returns true for `YYYY-MM-DD.md`.
- */
-declare function isJournalFile(name: string): boolean;
-/** One appended note. */
-interface JournalEntry {
-  /** Heading placed above the note, e.g. the work item. */
-  readonly title: string;
-  /** The note body; blank lines are preserved. */
-  readonly body: string;
-}
-/**
- * Render one entry as the lines appended to today's file.
- *
- * The day heading is written by {@link appendJournal} so a file created at
- * midnight is not mistaken for an empty one; an entry only contributes its own
- * heading and body.
- * @param entry - the note.
- * @param at - the moment, for the time stamp.
- * @returns the block to append.
- */
-declare function renderJournalEntry(entry: JournalEntry, at: Date): string;
-/**
- * Append one entry to a day's journal, creating the file when needed.
- *
- * Append-only is enforced rather than promised: the existing file is never
- * rewritten, so a bad entry costs one line instead of the day's history. A
- * file-locked `appendFile` keeps two concurrent Agents from interleaving their
- * writes inside one entry.
- * @param projectRoot - the project root.
- * @param at - the moment to log, which also picks the file.
- * @param entry - the note.
- * @returns the path written to and the file's length afterwards.
- */
-declare function appendJournal(projectRoot: string, at: Date, entry: JournalEntry): Promise<{
-  path: string;
-  length: number;
-}>;
-/** One journal day, as a reader sees it. */
-interface JournalDay {
-  /** The `YYYY-MM-DD` stem, which is also the sort key. */
-  readonly date: string;
-  /** The whole day's Markdown. */
-  readonly markdown: string;
-}
-/**
- * List the journal days present on disk, newest first.
- * @param projectRoot - the project root.
- * @returns dates in descending order; empty when no journal exists.
- */
-declare function listJournalDates(projectRoot: string): Promise<string[]>;
-/** A query against the journal. */
-interface JournalQuery {
-  /** Only days at or after this date (`YYYY-MM-DD`), inclusive. */
-  readonly since?: string | undefined;
-  /** Only days at or before this date (`YYYY-MM-DD`), inclusive. */
-  readonly until?: string | undefined;
-  /** When set, keep only days containing this text, case-insensitively. */
-  readonly contains?: string | undefined;
-  /** Hard cap on returned characters. */
-  readonly limit?: number | undefined;
-}
-/** What one journal read produced. */
-interface JournalReadResult {
-  /** Matched days, newest first. */
-  readonly days: readonly JournalDay[];
-  /** Total journal days on disk, before filtering. */
-  readonly total: number;
-  /** Whether the character budget cut the result short. */
-  readonly truncated: boolean;
-  /** The query's text form, echoed so the reply can state what ran. */
-  readonly described: string;
-}
-/**
- * Read the journal days a query selects.
- *
- * Newest first and bounded by characters, because the caller is a model whose
- * next request carries whatever this returns. When the budget cannot hold the
- * newest matching day whole, the reply is truncated and says so: a silently
- * clipped log reads like the day simply ended there.
- * @param projectRoot - the project root.
- * @param query - the selection.
- * @returns matched days plus what the bound did.
- */
-declare function readJournal(projectRoot: string, query?: JournalQuery): Promise<JournalReadResult>;
-//#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, type JournalDay, type JournalEntry, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };

@@ -2,12 +2,13 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   MEMORY_SECTION_NAME,
   MEMORY_SOURCE_KIND,
+  backlogNotice,
   createMemoryPlugin,
   memorySectionText,
   type MemoryPluginDeps,
 } from '../../src/memory/plugin.ts'
 import { HotStore } from '../../src/memory/hot-store.ts'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -283,6 +284,56 @@ describe('agent lifecycle wiring', () => {
     // See registerMemoryTools in src/memory/tools.ts before re-adding it.
     expect(h.tools.map(tool => tool.name).sort())
       .toEqual(['memory_journal', 'memory_recall', 'memory_update'])
+  })
+})
+
+describe('journal backlog notice', () => {
+  it('names the stale window and the tool call that fetches it', () => {
+    const notice = backlogNotice({ days: 4, oldest: '2026-10-01', newest: '2026-11-30', totalChars: 900, stale: ['2026-10-01', '2026-10-31'] })
+    // The window is computed by code, so the model must not be asked to work it
+    // out: naming the exact dates and the exact call is what keeps this from
+    // costing a discovery round trip on the one step it fires.
+    expect(notice).toContain('2 天')
+    expect(notice).toContain('2026-10-01 至 2026-10-31')
+    expect(notice).toContain('action=read')
+    expect(notice).toContain('since=2026-10-01')
+    expect(notice).toContain('until=2026-10-31')
+    expect(notice).toContain('action=retire')
+  })
+
+  it('keeps distillation ahead of the user\'s actual request', () => {
+    const notice = backlogNotice({ days: 1, oldest: '2026-10-01', newest: '2026-10-01', totalChars: 10, stale: ['2026-10-01'] })
+    // A backlog handled "later" is a backlog that silently rots, so the notice
+    // has to place the work before the answer rather than beside it.
+    expect(notice).toContain('动手之前')
+  })
+
+  it('says nothing when nothing is due', () => {
+    expect(backlogNotice({ days: 3, oldest: '2026-11-20', newest: '2026-11-30', totalChars: 10, stale: [] }))
+      .toBeUndefined()
+  })
+
+  it('rides the injected snapshot so it costs nothing on an ordinary step', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    mkdirSync(join(root, 'repo', '.dsh', 'memory', 'journal'), { recursive: true })
+    writeFileSync(join(root, 'repo', '.dsh', 'memory', 'journal', '2020-01-01.md'), '# 2020-01-01\n\n老日志\n')
+    const plugin = createMemoryPlugin({ ...h.deps, projectRoot: join(root, 'repo') })
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+    const first = plugin.onPreStep('session-a', [])
+    expect(first?.content[0]?.text).toContain('待提炼的工作日志')
+    // Second step, snapshot still visible: the notice must not be re-sent, or it
+    // would nag on every single step until the model complied.
+    const second = plugin.onPreStep('session-a', [{ seq: 1, text: first?.content[0]?.text ?? '' }], new Set([1]))
+    expect(second).toBeUndefined()
+  })
+
+  it('leaves the snapshot untouched when no journal is stale', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    const plugin = createMemoryPlugin({ ...h.deps, projectRoot: join(root, 'repo') })
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+    expect(plugin.onPreStep('session-a', [])?.content[0]?.text).not.toContain('待提炼')
   })
 })
 

@@ -15,7 +15,8 @@
  * @module memory/journal
  */
 
-import { appendFile, mkdir, readdir, readFile } from 'node:fs/promises'
+import { readdirSync, statSync } from 'node:fs'
+import { appendFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
 import { PROJECT_MEMORY_DIR } from './project-identity.ts'
@@ -25,6 +26,15 @@ export const JOURNAL_DIR_NAME = 'journal'
 
 /** Default number of characters one journal read returns. */
 export const DEFAULT_JOURNAL_CHAR_BUDGET = 4000
+
+/**
+ * Default age at which a journal day is due for distillation, in days.
+ *
+ * Matches the maintenance rule the model is told about: anything older than a
+ * month has stopped changing and its surviving conclusions belong in the hot
+ * memory, which is bounded, instead of in an ever-growing pile of day files.
+ */
+export const DEFAULT_JOURNAL_RETENTION_DAYS = 30
 
 /**
  * Absolute path of the journal directory for one project.
@@ -240,4 +250,105 @@ export async function readJournal(
     days.push({ date, markdown })
   }
   return { days, total: all.length, truncated, described: describeQuery(query) }
+}
+
+/** One directory read of the journal, as the prompt builder sees it. */
+export interface JournalIndex {
+  /** Total journal days on disk. */
+  readonly days: number
+  /** Oldest day on disk, or undefined when there is no journal. */
+  readonly oldest?: string | undefined
+  /** Newest day on disk, or undefined when there is no journal. */
+  readonly newest?: string | undefined
+  /** Total characters across every day, cheap to compute from file sizes. */
+  readonly totalChars: number
+  /** Days older than the retention window, oldest first. */
+  readonly stale: readonly string[]
+}
+
+/**
+ * Summarise the journal for the prompt, synchronously and without reading bodies.
+ *
+ * Synchronous because the caller builds a prompt inside a step hook that cannot
+ * await: a `readdir` plus `stat` per file is the cheapest thing that can run
+ * there. Bodies are deliberately not read — their size is enough to decide
+ * whether the pile has grown past what one read can carry, and the model reads
+ * the bodies itself when it distils them.
+ *
+ * The retention cut compares date strings, which is exact for `YYYY-MM-DD` and
+ * immune to the time-zone arithmetic a `Date` comparison would drag in: a day is
+ * stale once its own label is at or before the label of the cut-off day.
+ * @param projectRoot - the project root.
+ * @param now - the current moment, for the retention cut.
+ * @param retentionDays - how many days a journal day stays current.
+ * @returns the summary; an unreadable directory reports an empty journal.
+ */
+export function journalIndexSync(
+  projectRoot: string,
+  now: Date,
+  retentionDays = DEFAULT_JOURNAL_RETENTION_DAYS,
+): JournalIndex {
+  let names: string[]
+  try {
+    names = readdirSync(journalDirFor(projectRoot))
+  } catch {
+    // An absent directory is the normal state of a fresh project, and any other
+    // failure means the journal cannot be described — which must not block the
+    // step that was about to inject memory.
+    return { days: 0, totalChars: 0, stale: [] }
+  }
+  const dates = names.filter(isJournalFile).map(name => name.slice(0, -'.md'.length)).sort()
+  if (dates.length === 0) return { days: 0, totalChars: 0, stale: [] }
+  const cutoff = new Date(now.getTime())
+  cutoff.setDate(cutoff.getDate() - retentionDays)
+  const cutoffLabel = journalDate(cutoff)
+  let totalChars = 0
+  for (const date of dates) {
+    try {
+      totalChars += statSync(join(journalDirFor(projectRoot), `${date}.md`)).size
+    } catch {
+      // A file that vanished between the listing and the stat contributes
+      // nothing; the backlog hint degrades rather than throwing.
+    }
+  }
+  return {
+    days: dates.length,
+    oldest: dates[0],
+    newest: dates[dates.length - 1],
+    totalChars,
+    stale: dates.filter(date => date <= cutoffLabel),
+  }
+}
+
+/**
+ * Delete distilled journal days.
+ *
+ * Every date is validated against the journal file pattern and resolved inside
+ * the journal directory before anything is removed, so the one destructive
+ * operation in this module cannot be steered outside it. A failed deletion is
+ * reported per date instead of aborting the batch: the memory write it followed
+ * already succeeded, and a day that survives is merely distilled twice.
+ * @param projectRoot - the project root.
+ * @param dates - `YYYY-MM-DD` stems to remove.
+ * @returns the dates removed and the dates that could not be.
+ */
+export async function retireJournalDays(
+  projectRoot: string,
+  dates: readonly string[],
+): Promise<{ removed: string[]; failed: string[] }> {
+  const removed: string[] = []
+  const failed: string[] = []
+  for (const date of dates) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      failed.push(date)
+      continue
+    }
+    try {
+      await unlink(join(journalDirFor(projectRoot), `${date}.md`))
+      removed.push(date)
+    } catch {
+      failed.push(date)
+    }
+  }
+  return { removed, failed }
 }

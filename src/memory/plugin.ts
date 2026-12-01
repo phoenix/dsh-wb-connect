@@ -34,6 +34,11 @@ import {
   type MemorySnapshot,
 } from './hot-store.ts'
 import { resolveProjectRoot, isGitIgnored, isInsideGitWorkTree, PROJECT_MEMORY_DIR } from './project-identity.ts'
+import {
+  DEFAULT_JOURNAL_RETENTION_DAYS,
+  journalIndexSync,
+  type JournalIndex,
+} from './journal.ts'
 import { registerMemoryTools } from './tools.ts'
 import type { ColdMemoryPort, HistoryPort } from './tools.ts'
 import type { MemoryCandidate } from './extraction.ts'
@@ -277,6 +282,42 @@ const WRITE_CHECK_TEXT = [
 ].join('\n')
 
 /**
+ * The distillation backlog notice, rendered from a journal index.
+ *
+ * The window itself is not here: the code already knows exactly which days are
+ * past the retention cut, and asking the model to work it out would cost a
+ * `memory_journal` read to learn something a `readdir` already answered. What
+ * only the model can do is decide which lines in those days still matter.
+ *
+ * The read is phrased as a real call with a real window, so the model does not
+ * discover the tool by trial and error on the one step where a wrong argument
+ * costs a whole extra round trip. `contains` is deliberately not suggested: it
+ * filters whole days, not lines, so it cannot narrow a mixed-topic day and would
+ * only teach the model to trust a filter that does not filter.
+ * @param index - the journal summary from {@link journalIndexSync}.
+ * @param retentionDays - the window the index was built with.
+ * @returns the notice, or undefined when nothing is due.
+ */
+export function backlogNotice(index: JournalIndex, retentionDays = DEFAULT_JOURNAL_RETENTION_DAYS): string | undefined {
+  const { stale } = index
+  if (stale.length === 0) return undefined
+  const first = stale[0] ?? ''
+  const last = stale[stale.length - 1] ?? ''
+  const window = stale.length === 1 ? first : `${first} 至 ${last}`
+  return [
+    `### 待提炼的工作日志：${stale.length} 天，${window}`,
+    `这些日志已超过 ${retentionDays} 天。动手之前先处理，把事情一次做完：`,
+    `1. memory_journal（action=read，since=${first}，until=${last}）取出全部内容，`,
+    '   一次读不完就按日期分段再读，直到这些日期都看完。',
+    '2. 把其中仍然成立的内容并进记忆：项目约定、架构决策及理由 → memory_update（scope=project）；',
+    '   排障结论、外部服务约束、可复用的做法 → memory_update（scope=cold）。已经过时的直接丢弃。',
+    '3. 写完再 memory_journal（action=retire，dates=上面那些日期）删掉，并把这些日志的去向如实告诉用户。',
+    '判断标准：一条事实如果不再成立，就不该进记忆；如果只对某一天有意义，也不该进记忆。',
+    '如果这批日志确实没有任何值得长期保留的内容，就跳过第 2 步、直接 retire，并在回复里说明它们是空流水。',
+  ].join('\n')
+}
+
+/**
  * Render the hot memory one Agent should receive.
  *
  * The wrapper states the authority rule explicitly: memory is background fact,
@@ -285,10 +326,17 @@ const WRITE_CHECK_TEXT = [
  * The result is never empty: the write checklist stands on its own, and a fresh
  * install with no memory yet is exactly the case that needs to be told how to
  * start one.
+ *
+ * The backlog notice rides the same message because it is the one thing about
+ * the journal the model cannot discover by itself: the journal lives on disk and
+ * nothing else in the prompt mentions its age. It costs nothing on a normal step
+ * — it is appended only when the index finds stale days, and the whole section
+ * is re-sent only when the model cannot see a previous copy.
  * @param store - the hot store.
+ * @param backlog - the distillation notice, when one is due.
  * @returns the prompt text.
  */
-export function memorySectionText(store: HotStore): string {
+export function memorySectionText(store: HotStore, backlog?: string | undefined): string {
   const parts: MemorySnapshot[] = store.readAllSync()
   const body = renderHotMemory(parts)
   const head = body === ''
@@ -300,7 +348,8 @@ export function memorySectionText(store: HotStore): string {
         '',
         body,
       ]
-  return [...head, '', WRITE_CHECK_TEXT].join('\n')
+  const tail = backlog === undefined ? [WRITE_CHECK_TEXT] : [backlog, '', WRITE_CHECK_TEXT]
+  return [...head, '', ...tail].join('\n')
 }
 
 /**
@@ -347,7 +396,13 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
       if (deps.inject === false) return undefined
       let text: string
       try {
-        text = memorySectionText(deps.store)
+        // The index is built here, not inside the renderer, so a project without
+        // a root or without a journal pays one failed `readdir` at most and the
+        // prompt stays exactly as it was before this feature existed.
+        const backlog = hasVisibleSnapshot(seen, surface) || deps.projectRoot === undefined
+          ? undefined
+          : backlogNotice(journalIndexSync(deps.projectRoot, new Date()))
+        text = memorySectionText(deps.store, backlog)
       } catch (error) {
         deps.logger.warn(
           `memory: hot memory unavailable for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,

@@ -89,17 +89,21 @@ export { SessionHistoryAdapter, eventText } from './session-history.ts'
 export { EXTRACTION_PURPOSE, LlmExtractor } from './llm-extractor.ts'
 export {
   DEFAULT_JOURNAL_CHAR_BUDGET,
+  DEFAULT_JOURNAL_RETENTION_DAYS,
   JOURNAL_DIR_NAME,
   appendJournal,
   isJournalFile,
   journalDate,
   journalDirFor,
   journalFilePath,
+  journalIndexSync,
   listJournalDates,
   readJournal,
   renderJournalEntry,
+  retireJournalDays,
   type JournalDay,
   type JournalEntry,
+  type JournalIndex,
   type JournalQuery,
   type JournalReadResult,
 } from './journal.ts'
