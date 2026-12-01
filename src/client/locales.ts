@@ -156,11 +156,9 @@ export const en = {
   memoryTitle: 'Long-term memory',
   memoryDescription: 'Remember what matters across sessions. Hot memory is injected locally; cold memory is recalled from Hindsight.',
   memoryEnabled: 'Enable memory',
-  memoryEnabledHint: 'Turning this off stops both injection and extraction, and leaves every saved note on disk untouched.',
+  memoryEnabledHint: 'Turning this off stops injection and leaves every saved note on disk untouched.',
   memoryHot: 'Inject hot memory into new sessions',
   memoryHotHint: 'Your preferences, machine facts, and this project\'s conventions are added to the prompt as background.',
-  memoryExtraction: 'Auxiliary auto-extraction (off by default)',
-  memoryExtractionHint: 'When on, every substantive turn costs an extra model call that re-reads the turn. Off by default: the model records with memory_update and memory_journal instead.',
   memoryCold: 'Enable cold memory (Hindsight)',
   memoryColdHint: 'Decisions, troubleshooting conclusions, and outcomes are stored remotely and recalled by meaning.',
   memoryColdNeedsUrl: 'Set a Hindsight address first.',
@@ -179,8 +177,6 @@ export const en = {
   memoryUserPath: 'User',
   memoryProjectPath: 'This project',
   memoryProjectUntracked: 'This project\'s memory directory is not ignored by Git — consider adding .dsh/memory/ to .gitignore.',
-  memoryExtractionNone: 'No turn has been extracted yet.',
-  memoryExtractionCount: '{count} turns recorded so far.',
 } as const
 
 export type WorkBuddySettingsKey = keyof typeof en
@@ -333,11 +329,9 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   memoryTitle: '长期记忆',
   memoryDescription: '跨会话记住重要的事。热记忆在本地注入，冷记忆从 Hindsight 召回。',
   memoryEnabled: '启用记忆',
-  memoryEnabledHint: '关闭后既不注入也不提取，已保存的记忆文件原样保留。',
+  memoryEnabledHint: '关闭后不注入记忆，已保存的记忆文件原样保留。',
   memoryHot: '向新会话注入热记忆',
   memoryHotHint: '把用户偏好、本机环境事实和当前项目约定作为背景加入提示词。',
-  memoryExtraction: '辅助模型自动提取（默认关闭）',
-  memoryExtractionHint: '开启后每个实质回合结束会另起一次模型调用重读该回合再提取，成本较高。默认关闭，改由主模型用 memory_update 与 memory_journal 自行记录。',
   memoryCold: '启用冷记忆（Hindsight）',
   memoryColdHint: '决策、排障结论和关键成果存到远端，按语义召回。',
   memoryColdNeedsUrl: '请先填写 Hindsight 地址。',
@@ -356,6 +350,4 @@ export const zh: Record<WorkBuddySettingsKey, string> = {
   memoryUserPath: '用户',
   memoryProjectPath: '当前项目',
   memoryProjectUntracked: '当前项目的记忆目录未被 Git 忽略，建议把 .dsh/memory/ 加入 .gitignore。',
-  memoryExtractionNone: '还没有提取过任何回合。',
-  memoryExtractionCount: '已记录 {count} 个回合。',
 }

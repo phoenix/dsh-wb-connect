@@ -26,16 +26,24 @@ export type MemoryConfigCardProps = PropsLocale<'settings.workbuddy'>
 
 /** One switch the card can flip without a free-text field. */
 interface ToggleRow {
-  field: Extract<MemoryCardField, 'enabled' | 'hotMemoryEnabled' | 'coldMemoryEnabled' | 'autoExtractionEnabled'>
+  field: Extract<MemoryCardField, 'enabled' | 'hotMemoryEnabled' | 'coldMemoryEnabled'>
   labelKey: WorkBuddySettingsKey
   hintKey: WorkBuddySettingsKey
 }
 
-/** Switches, in the order they read: is it on, what does it inject, what does it write. */
+/**
+ * Switches, in the order they read: is it on, what does it inject, what does it
+ * recall.
+ *
+ * `autoExtractionEnabled` is deliberately absent. The auxiliary extractor is
+ * shelved: it spent a cold model call per substantive turn to re-derive what the
+ * model already knew while it was working. The config field still exists so a
+ * profile that had it on keeps a value, but offering the switch would invite a
+ * user to buy the cost back without knowing what it buys.
+ */
 const TOGGLES: readonly ToggleRow[] = [
   { field: 'enabled', labelKey: 'memoryEnabled', hintKey: 'memoryEnabledHint' },
   { field: 'hotMemoryEnabled', labelKey: 'memoryHot', hintKey: 'memoryHotHint' },
-  { field: 'autoExtractionEnabled', labelKey: 'memoryExtraction', hintKey: 'memoryExtractionHint' },
   { field: 'coldMemoryEnabled', labelKey: 'memoryCold', hintKey: 'memoryColdHint' },
 ]
 
@@ -203,7 +211,7 @@ export function MemoryConfigCard({ t }: MemoryConfigCardProps): ReactNode {
         return
       }
       const hasToggles = 'enabled' in update || 'hotMemoryEnabled' in update
-        || 'coldMemoryEnabled' in update || 'autoExtractionEnabled' in update
+        || 'coldMemoryEnabled' in update
       if ('hindsightUrl' in update || 'hindsightBankId' in update) {
         setDirty(false)
         setDraft({ url: savedRef.current.url, bank: savedRef.current.bank })
@@ -356,11 +364,6 @@ export function MemoryConfigCard({ t }: MemoryConfigCardProps): ReactNode {
                       : null}
                   </>
                 )}
-              {status === undefined
-                ? null
-                : <p style={statusLineStyle}>{status.extractionCount === 0
-                  ? t('memoryExtractionNone')
-                  : t('memoryExtractionCount').replace('{count}', String(status.extractionCount))}</p>}
             </>
           )}
       </div>
