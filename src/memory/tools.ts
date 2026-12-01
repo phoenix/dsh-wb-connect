@@ -363,7 +363,7 @@ export function memoryJournalTool(deps: ToolDeps) {
       },
       since: { type: 'string', description: 'read 时只取该日期及之后，格式 YYYY-MM-DD' },
       until: { type: 'string', description: 'read 时只取该日期及之前，格式 YYYY-MM-DD' },
-      contains: { type: 'string', description: 'read 时只取正文包含该文本的日期，不区分大小写' },
+      contains: { type: 'string', description: 'read 时只返回命中该文本的条目（不是整天），不区分大小写；可用来从大日志里精确取某件事' },
       dates: { type: 'array', description: 'retire 时要删除的日期，格式 YYYY-MM-DD；只接受已经提炼完成、由注入提醒点名的日期' },
     },
     output: {
@@ -496,6 +496,11 @@ export function memoryJournalTool(deps: ToolDeps) {
         }
       }
       const markdown = result.days.map(day => day.markdown.trim()).join('\n\n')
+      const entries = result.days.reduce((sum, day) => sum + day.entries, 0)
+      const totalEntries = result.days.reduce((sum, day) => sum + day.totalEntries, 0)
+      const partial = entries < totalEntries
+        ? `关键词只命中了其中 ${entries}/${totalEntries} 条，未命中的条目没有返回。`
+        : ''
       return {
         ok: true,
         action: 'read',
@@ -503,6 +508,7 @@ export function memoryJournalTool(deps: ToolDeps) {
         markdown,
         detail: [
           `按「${result.described}」返回 ${result.days.length}/${result.total} 天：${result.days.map(day => day.date).join('、')}`,
+          partial,
           result.truncated ? `字符预算 ${DEFAULT_JOURNAL_CHAR_BUDGET} 已用尽，更早的日志没有返回，可缩小日期范围再读。` : '',
           '',
           markdown,

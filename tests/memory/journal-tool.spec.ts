@@ -155,6 +155,22 @@ describe('memory_journal read', () => {
     expect(String(value.detail)).toContain('没有符合')
     expect(String(value.detail)).toContain('共 1 天')
   })
+
+  it('says how many entries the keyword selected out of the day', async () => {
+    const root = scratch()
+    mkdirSync(journalDirFor(root), { recursive: true })
+    writeFileSync(
+      join(journalDirFor(root), '2026-11-20.md'),
+      '# 2026-11-20\n\n## 09:00 甲\n\n无关的正文\n\n## 11:00 乙\n\n这里提到 readdirSync\n',
+      'utf8',
+    )
+    const value = await call(root, { action: 'read', contains: 'readdirSync' })
+    // Telling the model it saw 1 of 2 entries is what stops it assuming the day
+    // held nothing else.
+    expect(String(value.detail)).toContain('1/2 条')
+    expect(String(value.markdown)).toContain('readdirSync')
+    expect(String(value.markdown)).not.toContain('无关的正文')
+  })
 })
 
 describe('memory_journal without a project', () => {

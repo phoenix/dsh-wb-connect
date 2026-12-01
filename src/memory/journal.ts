@@ -174,8 +174,51 @@ export async function appendJournal(
 export interface JournalDay {
   /** The `YYYY-MM-DD` stem, which is also the sort key. */
   readonly date: string
-  /** The whole day's Markdown. */
+  /**
+   * The day's Markdown, holding only the entries the query selected.
+   *
+   * Without a text filter this is the whole file. With one, it is the matching
+   * entries and nothing else: a day commonly carries several unrelated pieces of
+   * work, and returning all of them because one matched spends the read budget
+   * on lines the caller did not ask for.
+   */
   readonly markdown: string
+  /** Entries returned for this day. */
+  readonly entries: number
+  /** Entries the day holds in total, so a partial reply can say so. */
+  readonly totalEntries: number
+}
+
+/**
+ * Split one day's Markdown into entries, keeping each entry's heading.
+ *
+ * The file layout is fixed by {@link appendJournal}: a single `# <date>` line
+ * followed by any number of `## <HH:MM> <title>` blocks. Anything before the
+ * first `##` is the day heading and is not an entry.
+ * @param markdown - the whole day file.
+ * @returns one string per entry, in file order.
+ */
+export function splitJournalEntries(markdown: string): string[] {
+  const entries: string[] = []
+  let current: string[] | undefined
+  let preamble: string[] = []
+  for (const line of markdown.split('\n')) {
+    if (line.startsWith('## ')) {
+      if (current !== undefined) entries.push(current.join('\n').trim())
+      current = [line]
+      continue
+    }
+    if (current === undefined) preamble.push(line)
+    else current.push(line)
+  }
+  if (current !== undefined) entries.push(current.join('\n').trim())
+  if (entries.length > 0) return entries.filter(entry => entry !== '')
+  // A file with no entry headings is still a day's log: it may have been written
+  // by hand or by an older version. Dropping its preamble would make the whole
+  // day unreadable, so the remaining text becomes one entry — minus the bare day
+  // heading, which carries no work.
+  const body = preamble.join('\n').replace(/^#\s+\d{4}-\d{2}-\d{2}\s*$/m, '').trim()
+  return body === '' ? [] : [body]
 }
 
 /**
@@ -203,7 +246,13 @@ export interface JournalQuery {
   readonly since?: string | undefined
   /** Only days at or before this date (`YYYY-MM-DD`), inclusive. */
   readonly until?: string | undefined
-  /** When set, keep only days containing this text, case-insensitively. */
+  /**
+   * When set, keep only the entries containing this text, case-insensitively.
+   *
+   * Entry-level rather than day-level on purpose: one day holds several
+   * unrelated pieces of work, so a day-level filter either drags every other
+   * entry along with the match or drops the day entirely.
+   */
   readonly contains?: string | undefined
   /** Hard cap on returned characters. */
   readonly limit?: number | undefined
@@ -241,6 +290,11 @@ function describeQuery(query: JournalQuery): string {
  * next request carries whatever this returns. When the budget cannot hold the
  * newest matching day whole, the reply is truncated and says so: a silently
  * clipped log reads like the day simply ended there.
+ *
+ * A text query filters entries, not days. Selecting whole days by keyword was
+ * the wrong unit: a day holds several unrelated pieces of work, so matching one
+ * line returned the rest of the day's contents too, and the read budget went to
+ * lines nobody asked for.
  * @param projectRoot - the project root.
  * @param query - the selection.
  * @returns matched days plus what the bound did.
@@ -259,13 +313,18 @@ export async function readJournal(
   let used = 0
   let truncated = false
   for (const date of selected) {
-    const markdown = await readFile(join(journalDirFor(projectRoot), `${date}.md`), 'utf8')
-    if (needle !== '' && !markdown.toLowerCase().includes(needle)) continue
+    const whole = await readFile(join(journalDirFor(projectRoot), `${date}.md`), 'utf8')
+    const entries = splitJournalEntries(whole)
+    const matched = needle === ''
+      ? entries
+      : entries.filter(entry => entry.toLowerCase().includes(needle))
+    if (matched.length === 0) continue
+    const markdown = matched.join('\n\n')
     if (used + markdown.length > budget) {
-      if (days.length === 0 && markdown.length > budget) {
-        // Nothing would be returned at all; return the head of the newest day
+      if (days.length === 0) {
+        // Nothing would be returned at all; return the head of the newest match
         // and admit the cut rather than answering "no journal".
-        days.push({ date, markdown: `${markdown.slice(0, budget)}…` })
+        days.push({ date, markdown: `${markdown.slice(0, budget)}…`, entries: 1, totalEntries: entries.length })
         truncated = true
       } else {
         truncated = true
@@ -273,7 +332,7 @@ export async function readJournal(
       break
     }
     used += markdown.length
-    days.push({ date, markdown })
+    days.push({ date, markdown, entries: matched.length, totalEntries: entries.length })
   }
   return { days, total: all.length, truncated, described: describeQuery(query) }
 }

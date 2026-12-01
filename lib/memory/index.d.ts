@@ -371,9 +371,30 @@ declare function appendJournal(projectRoot: string, at: Date, entry: JournalEntr
 interface JournalDay {
   /** The `YYYY-MM-DD` stem, which is also the sort key. */
   readonly date: string;
-  /** The whole day's Markdown. */
+  /**
+   * The day's Markdown, holding only the entries the query selected.
+   *
+   * Without a text filter this is the whole file. With one, it is the matching
+   * entries and nothing else: a day commonly carries several unrelated pieces of
+   * work, and returning all of them because one matched spends the read budget
+   * on lines the caller did not ask for.
+   */
   readonly markdown: string;
+  /** Entries returned for this day. */
+  readonly entries: number;
+  /** Entries the day holds in total, so a partial reply can say so. */
+  readonly totalEntries: number;
 }
+/**
+ * Split one day's Markdown into entries, keeping each entry's heading.
+ *
+ * The file layout is fixed by {@link appendJournal}: a single `# <date>` line
+ * followed by any number of `## <HH:MM> <title>` blocks. Anything before the
+ * first `##` is the day heading and is not an entry.
+ * @param markdown - the whole day file.
+ * @returns one string per entry, in file order.
+ */
+declare function splitJournalEntries(markdown: string): string[];
 /**
  * List the journal days present on disk, newest first.
  * @param projectRoot - the project root.
@@ -386,7 +407,13 @@ interface JournalQuery {
   readonly since?: string | undefined;
   /** Only days at or before this date (`YYYY-MM-DD`), inclusive. */
   readonly until?: string | undefined;
-  /** When set, keep only days containing this text, case-insensitively. */
+  /**
+   * When set, keep only the entries containing this text, case-insensitively.
+   *
+   * Entry-level rather than day-level on purpose: one day holds several
+   * unrelated pieces of work, so a day-level filter either drags every other
+   * entry along with the match or drops the day entirely.
+   */
   readonly contains?: string | undefined;
   /** Hard cap on returned characters. */
   readonly limit?: number | undefined;
@@ -409,6 +436,11 @@ interface JournalReadResult {
  * next request carries whatever this returns. When the budget cannot hold the
  * newest matching day whole, the reply is truncated and says so: a silently
  * clipped log reads like the day simply ended there.
+ *
+ * A text query filters entries, not days. Selecting whole days by keyword was
+ * the wrong unit: a day holds several unrelated pieces of work, so matching one
+ * line returned the rest of the day's contents too, and the read budget went to
+ * lines nobody asked for.
  * @param projectRoot - the project root.
  * @param query - the selection.
  * @returns matched days plus what the bound did.
@@ -1477,4 +1509,4 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, JOURNAL_ENTRY_CHAR_LIMIT, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, JOURNAL_ENTRY_CHAR_LIMIT, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, splitJournalEntries, supersedeEntry, visibleText, withHotMemory };

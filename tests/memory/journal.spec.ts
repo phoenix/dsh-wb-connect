@@ -14,6 +14,7 @@ import {
   readJournal,
   renderJournalEntry,
   retireJournalDays,
+  splitJournalEntries,
 } from '../../src/memory/journal.ts'
 
 /**
@@ -190,6 +191,51 @@ describe('readJournal', () => {
     expect(miss.total).toBe(2)
   })
 
+  it('returns only the matching entries of a mixed day', async () => {
+    const root = scratch()
+    writeDay(root, '2026-12-01', [
+      '## 09:00 重构注入路径',
+      '',
+      '把 systemPrompt.section 换成 pre-step 消息。',
+      '',
+      '## 11:00 修 readdirSync 导入',
+      '',
+      '同步 API 在 node:fs。',
+      '',
+      '## 15:00 调整卡片开关',
+      '',
+      '关掉自动抽取。',
+    ].join('\n'))
+    const result = await readJournal(root, { contains: 'readdirSync' })
+    // One day holds several unrelated pieces of work. Matching a day as a whole
+    // returned all three entries; the caller only asked about one.
+    expect(result.days).toHaveLength(1)
+    expect(result.days[0]?.markdown).toContain('readdirSync')
+    expect(result.days[0]?.markdown).not.toContain('重构注入路径')
+    expect(result.days[0]?.markdown).not.toContain('调整卡片开关')
+    expect(result.days[0]?.entries).toBe(1)
+    expect(result.days[0]?.totalEntries).toBe(3)
+  })
+
+  it('returns every entry when no text filter is given', async () => {
+    const root = scratch()
+    writeDay(root, '2026-12-01', '## 09:00 甲\n\n正文甲\n\n## 11:00 乙\n\n正文乙')
+    const result = await readJournal(root)
+    expect(result.days[0]?.entries).toBe(2)
+    expect(result.days[0]?.totalEntries).toBe(2)
+    expect(result.days[0]?.markdown).toContain('正文甲')
+    expect(result.days[0]?.markdown).toContain('正文乙')
+  })
+
+  it('matches the entry heading as well as its body', async () => {
+    const root = scratch()
+    writeDay(root, '2026-12-01', '## 09:00 修了窗口 bug\n\n按 turn/start 定位。\n\n## 11:00 别的事\n\n无关。')
+    const result = await readJournal(root, { contains: '窗口' })
+    expect(result.days[0]?.entries).toBe(1)
+    expect(result.days[0]?.markdown).toContain('turn/start')
+    expect(result.days[0]?.markdown).not.toContain('无关')
+  })
+
   it('stops at the character budget and admits the cut', async () => {
     const root = scratch()
     // Written directly: the append path caps an entry at 600 characters, and
@@ -218,6 +264,37 @@ describe('readJournal', () => {
     const described = (await readJournal(root, { since: '2026-12-01', contains: '窗口' })).described
     expect(described).toContain('2026-12-01')
     expect(described).toContain('窗口')
+  })
+})
+
+describe('splitJournalEntries', () => {
+  it('splits on entry headings and drops the day heading', () => {
+    const entries = splitJournalEntries('# 2026-12-01\n\n## 09:00 甲\n\n正文甲\n\n## 11:00 乙\n\n正文乙\n')
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toContain('09:00 甲')
+    expect(entries[1]).toContain('11:00 乙')
+    // The day heading is not work; returning it as an entry would pad every hit.
+    expect(entries.join('\n')).not.toContain('# 2026-12-01')
+  })
+
+  it('keeps a title-only entry as one unit', () => {
+    const entries = splitJournalEntries('# 2026-12-01\n\n## 09:00 只有标题\n\n## 11:00 有正文\n\n正文\n')
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toBe('## 09:00 只有标题')
+  })
+
+  it('returns nothing for an empty or heading-only file', () => {
+    expect(splitJournalEntries('')).toEqual([])
+    expect(splitJournalEntries('# 2026-12-01\n')).toEqual([])
+  })
+
+  it('keeps a file that has no entry headings readable as one entry', () => {
+    // Hand-written or older-format files must not vanish: an unreadable day is
+    // worse than a day returned as one lump.
+    const entries = splitJournalEntries('# 2026-12-01\n\n手写的笔记，没有小标题。\n')
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toContain('手写的笔记')
+    expect(entries[0]).not.toContain('# 2026-12-01')
   })
 })
 

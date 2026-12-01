@@ -102,6 +102,7 @@ export {
   readJournal,
   renderJournalEntry,
   retireJournalDays,
+  splitJournalEntries,
   type JournalDay,
   type JournalEntry,
   type JournalIndex,

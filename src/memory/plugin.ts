@@ -294,9 +294,7 @@ const WRITE_CHECK_TEXT = [
  *
  * The read is phrased as a real call with a real window, so the model does not
  * discover the tool by trial and error on the one step where a wrong argument
- * costs a whole extra round trip. `contains` is deliberately not suggested: it
- * filters whole days, not lines, so it cannot narrow a mixed-topic day and would
- * only teach the model to trust a filter that does not filter.
+ * costs a whole extra round trip.
  * @param index - the journal summary from {@link journalIndexSync}.
  * @param retentionDays - the window the index was built with.
  * @returns the notice, or undefined when nothing is due.
