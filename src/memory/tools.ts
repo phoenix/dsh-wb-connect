@@ -1,11 +1,13 @@
 /**
- * The three model-facing memory tools.
+ * The model-facing memory tools.
  *
  * The surface is deliberately small: one writer for explicit remember / correct
- * / forget, one reader for distilled cold facts, and one reader for the raw
- * conversations those facts came from. Descriptions state when to use each so
- * the model does not reach for the wrong layer, and no tool silently pretends
- * an asynchronous write already happened.
+ * / forget, and one reader for distilled cold facts. Descriptions state when to
+ * use each so the model does not reach for the wrong layer, and no tool silently
+ * pretends an asynchronous write already happened.
+ *
+ * A third tool, `session_search`, is implemented here but not registered — see
+ * {@link registerMemoryTools} for why and how to restore it.
  *
  * @module memory/tools
  */
@@ -234,7 +236,7 @@ export function memoryRecallTool(deps: ToolDeps) {
       '检索已沉淀的冷记忆（决策、排障结论、成果）。',
       '用户问“以前怎么定的/之前遇到类似问题怎么办”时使用；当前代码和文件能回答的问题不要用它。',
       '默认只查当前项目和当前机器；需要跨项目时显式开启。',
-      '返回空不代表历史上没有发生，可以再用 session_search 翻原始对话。',
+      '返回空不代表历史上没有发生：可换更长关键词再试，或向用户索取相关会话信息。',
     ].join(''),
     parameters: {
       query: { type: 'string', required: true, description: '检索问题，写成自包含的一句话' },
@@ -280,7 +282,7 @@ export function memoryRecallTool(deps: ToolDeps) {
         ...(args.includeOtherProjects === undefined ? {} : { includeOtherProjects: args.includeOtherProjects }),
       })
       if (hits.length === 0) {
-        return { available: true, detail: '冷记忆没有命中。可以再用 session_search 查原始对话。', hits: [] }
+        return { available: true, detail: '冷记忆没有命中。可换更长关键词再试，或向用户索取相关的会话或文件信息。', hits: [] }
       }
       const lines = hits.map((hit, index) => {
         const tags = [hit.kind, hit.project, hit.machine, hit.observedAt].filter(part => part !== undefined)
@@ -399,13 +401,26 @@ export function sessionSearchTool(deps: ToolDeps) {
 }
 
 /**
- * Register all three tools.
+ * Register the memory tools.
+ *
+ * `sessionSearchTool` is deliberately NOT registered. Its backend,
+ * `ctx.sessionQuery`, reaches this machine with `openAt: 'never'`, so keyword
+ * search fails with `SESSION_QUERY_SEARCH_DISABLED`; and even when enabled the
+ * `unicode61` tokenizer treats each run of Chinese between punctuation as one
+ * token, so Chinese queries match nothing short of the exact full span. A tool
+ * that cannot answer the question it advertises is worse than no tool: the model
+ * retries a dead end. Semantic recall covers the same intent and reads Chinese
+ * correctly.
+ *
+ * The implementation stays in this module, and `HistoryPort` stays on
+ * {@link ToolDeps}, so registering it again is a one-line change once a DSH
+ * release ships a tokenizer that handles Chinese (or exposes a working search
+ * backend). Re-enable by appending `deps.registerTool(sessionSearchTool(deps))`.
  * @param deps - tool dependencies and the registrar.
  */
 export function registerMemoryTools(deps: ToolDeps & { registerTool: (tool: unknown) => () => void }): void {
   deps.registerTool(memoryUpdateTool(deps))
   deps.registerTool(memoryRecallTool(deps))
-  deps.registerTool(sessionSearchTool(deps))
 }
 
 export { OPERATION_VALUES, SCOPE_VALUES }

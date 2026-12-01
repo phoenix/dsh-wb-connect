@@ -339,7 +339,21 @@ declare function memoryRecallTool(deps: ToolDeps): import("@deepseek-ai/dsh-tool
  */
 declare function sessionSearchTool(deps: ToolDeps): import("@deepseek-ai/dsh-tools").ToolDefinition;
 /**
- * Register all three tools.
+ * Register the memory tools.
+ *
+ * `sessionSearchTool` is deliberately NOT registered. Its backend,
+ * `ctx.sessionQuery`, reaches this machine with `openAt: 'never'`, so keyword
+ * search fails with `SESSION_QUERY_SEARCH_DISABLED`; and even when enabled the
+ * `unicode61` tokenizer treats each run of Chinese between punctuation as one
+ * token, so Chinese queries match nothing short of the exact full span. A tool
+ * that cannot answer the question it advertises is worse than no tool: the model
+ * retries a dead end. Semantic recall covers the same intent and reads Chinese
+ * correctly.
+ *
+ * The implementation stays in this module, and `HistoryPort` stays on
+ * {@link ToolDeps}, so registering it again is a one-line change once a DSH
+ * release ships a tokenizer that handles Chinese (or exposes a working search
+ * backend). Re-enable by appending `deps.registerTool(sessionSearchTool(deps))`.
  * @param deps - tool dependencies and the registrar.
  */
 declare function registerMemoryTools(deps: ToolDeps & {

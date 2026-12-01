@@ -1,6 +1,7 @@
 # DSH 分层记忆编排插件设计
 
 - 状态：已实施（阶段 0–3 完成，见第 16 节实现记录），待真实会话验收
+- 修订：2026-12-01 校正第 7.1 节注入机制（system prompt section 假设已被推翻）、新增第 7.4 节压缩交互分析与第 17 节逐条核对记录
 - 日期：2026-11-30
 - 目标版本：当前个人安装环境 DSH `0.2.2-rc.5`
 - 实施位置：本仓库新增独立子路径插件，不改 DSH 本体
@@ -208,15 +209,26 @@
 
 ### 7.1 新会话与恢复会话
 
-在 Agent 创建 / 恢复时同步或短超时完成：
+在 Agent 创建 / 恢复（`agent/created` 覆盖两者）时同步或短超时完成：
 
 1. 解析工作目录、项目根、项目身份、机器身份；
-2. 读取用户热记忆、当前机器热记忆（如有）与当前项目热记忆；
-3. 通过 Agent 作用域的 `ctx.systemPrompt.section()` 注册有界文本；
-4. 同一 Agent 生命周期内使用冻结快照，本回合写入下个 Agent 生命周期生效；
-5. 注入内容标记为背景事实，当前用户输入和实时验证优先；不得把记忆当代码现状证明。
+2. 构造该 Agent 专属的 `HotStore`（作用域路径与容量由它决定），并注册三个记忆工具；
+3. 注入内容标记为背景事实，当前用户输入和实时验证优先；不得把记忆当代码现状证明。
 
-实施时确认 DSH section 注册和渲染时机，确保首次模型请求已经包含该 section。文本默认 `interpolate: false`，避免记忆里的 `{{...}}` 被误解析。
+**注入机制已由 `ctx.systemPrompt.section()` 改为 `agent/pre-step` 尾部消息（重要修正）。**
+
+原设计要求通过 Agent 作用域的 `ctx.systemPrompt.section()` 注册有界文本，实测该路径在本机默认预设下**不可用**：`pi` 预设声明了 `complete: true` 的 persona，DSH 组装提示词时会把一个 complete section 当作唯一 section，其余注册的 section 全部丢弃。因此记忆改为在 `agent/pre-step` waterfall 中向当步 `messages` 追加一条 user 角色消息，其 `source` 形如：
+
+```ts
+{ kind: 'dsh-memory', form: 'snapshot', sections: [{ name: 'memory:hot', text }] }
+```
+
+由此带来的行为差异，实施者必须知道：
+
+- **不再是冻结快照。** 每步重新读取磁盘并与本会话已提交文本比对，内容变了就追加、没变就跳过。所以一次会话内记忆可能更新多次，第 4 轮改过的记忆第 5 轮即可见，不必等下一个 Agent 生命周期。原设计“本回合写入下个 Agent 生命周期生效”的表述作废。
+- **不再依赖 `interpolate: false`。** 消息内容不走提示词插值，`{{...}}` 无被解析风险。
+- **成本形态改变。** 注入位于对话尾部，前缀缓存仍可复用；但每变化一次就多一条常驻消息，累积占用 token 直到压缩。
+- **`MEMORY_SOURCE_KIND` 是承重常量。** 去重靠回捞日志中 `source.kind === 'dsh-memory'` 的消息文本，改名会让已写入的消息全部失配并导致重复注入。
 
 ### 7.2 明确要求记住、纠正、更新、忘记
 
@@ -269,10 +281,44 @@
 
 ### 7.4 压缩、关闭与崩溃
 
-- 在上下文压缩前，只补处理已经完成但尚未提取的回合；不重扫整个会话。
-- 正常关闭 / dispose 做有超时的冲刷，不能无限等待。
-- 进程崩溃后以本地状态恢复未完成的幂等任务；不得假设关闭钩子总会执行。
-- 若首版无法可靠覆盖关闭 / 压缩钩子，先完整实现回合结束，并明确列为已知边界，不能伪造覆盖。
+原设计假设的“压缩钩子”在本机安装的 DSH 中**不存在可供插件注册的公共事件**。`@deepseek-ai/dsh-compaction-basic` 自行监听 `agent/request`、`agent/pre-step`、`agent/request-error` 并调用 `compactRegion()`，压缩是其内部行为，没有对外广播的 `compaction/*` 插件钩子（`compaction/start`、`compaction/summary`、`compaction/end` 是它自己写入会话日志的事件类型，不是 Cordis 事件）。
+
+因此首版采取更简单的立场，并如实记录为已知边界：
+
+- **不做压缩前补提取。** 压缩与提取相互独立：压缩只影响模型可见历史，不影响热记忆文件，也不影响 `state/extractions.json`。漏提取的回合不会因压缩被补上，也不会因压缩被重复提取（幂等键与日志可见性无关）。
+- **不监听关闭 / 压缩钩子。** `agent/disposed` 只清理内存中跟踪表，不做磁盘冲刷——热记忆每次写入都是原子落盘，无需冲刷。
+- **崩溃恢复依赖幂等台账，不依赖关闭钩子。** `state/extractions.json` 中遗留在 `pending` / `failed` 的回合会因 `shouldRun()` 的语义在下次通知时重试；这是唯一的恢复机制。
+- 若未来需要“压缩前补提取”，须先确认 DSH 提供可注册的公共钩子，不得读取 `dsh-compaction-basic` 私有实现或伪造覆盖。
+
+#### 7.4.1 压缩与记忆去重的交互分析（2026-12-01）
+
+这是当前设计中**唯一需要警惕的结构性风险**，必须先讲清两套数据结构的差别：
+
+- **会话日志是 append-only 的。** `session.snapshotEvents()` 返回完整事件序列，压缩**不删除任何历史事件**。
+- **模型可见的是 surface。** `session.surface` 是“能产生 LLM 消息的事件”的有序视图，压缩通过追加一条 `surfaceOp: { op: 'replace', startSeq, endSeq }` 的替换事件，把旧范围从 surface 中**遮蔽**（shadow），并在原位插入一条 `<compacted-summary>` 的 user 消息。
+
+记忆插件的去重读取的是 `snapshotEvents()`（[plugin.ts](../../../src/memory/plugin.ts) 的 `seenMemoryTexts`），也就是**完整的 append-only 日志，包含已被压缩遮蔽的旧注入消息**。由此产生一个确定的结论和一个必须承认的风险：
+
+**确定结论：压缩后不会重复注入同一份记忆。**
+
+因为旧的 `dsh-memory` 消息仍留在日志里，`seen` 仍能匹配到它们的文本。记忆文本没变 → 本步不追加。也就是说，**“压缩后 `seen` 被摘要化导致原地重发”这一担心不成立**：`seen` 不看 surface，压缩动不了它。
+
+**风险一：压缩后记忆再次变化时，会追加一条与摘要内容重叠的新快照。**
+
+场景：第 30 轮记忆是版本 A 并已注入；第 31 轮压缩，A 那条被压进摘要；第 32 轮记忆变成版本 B。此时 `seen` 里只有 A，B 不在其中，于是追加 B 的完整快照。结果是：摘要里带着过期的 A，尾部又有完整的 B。这不算错误（B 是权威版本，且记忆 wrapper 明确声明“实时验证优先”），但**摘要中的 A 会与 B 冲突且不会被清理**，属可接受的已知代价。
+
+**风险二（更值得注意）：压缩可能把注入消息的“位置”弄丢，但丢不掉“存在”。**
+
+压缩选中范围时，`region.ts` 的规则是：从 surface 第一个非 `system/message` 节点开始，保留已定价的近期尾部，且不切断 tool-call/result 配对。**`system/message` 在 surface 节点 0 时永不进入压缩范围**——但记忆注入是 `user/message`，不是 system message，所以它**完全可以被压缩遮蔽**。一旦被遮蔽，模型在本轮看到的 `dsh-memory` 内容只存在于摘要的描述里，而摘要由压缩模型自由撰写，**不保证保留记忆条目的细节**。
+
+这条不是记忆插件能修的：它是“记忆以对话消息形式传递”这一设计的固有代价。缓解手段只有两个，都未实施：
+
+1. 把注入改为真正的前缀 section（需要预设不声明 `complete: true`，或 DSH 提供不丢弃非 complete section 的装配方式）；
+2. 在压缩范围选择上排除 `source.kind === 'dsh-memory'` 的消息（需要 DSH 暴露范围选择钩子，当前没有）。
+
+**风险三：token 计量偏差。** 记忆快照走的是普通 user 消息，与对话文本同样被 `ctx.tokenMeter` 按“每 token 四字符”启发式计价。中文记忆内容会被系统性低估（该启发式对 CJK 定价偏低，见 `dsh-compaction-basic` 的开发备注），导致触发压缩的时机比实际更晚。
+
+**结论：不改注入机制，但把上述三条写进已知边界。** 压缩不会破坏记忆文件的正确性，也不会造成无限重复注入——它是“记忆的可见性会被摘要稀释”，不是“记忆会丢或会重”。
 
 ## 8. 召回规则
 
@@ -588,6 +634,63 @@ scripts/
 ### 仍未完成（必须如实告知）
 
 - **真实 DSH 双会话验收未做**：profile 中安装的是本包的拷贝，更新它会影响用户当前运行实例，需用户同意后再执行；
-- **自动提取的模型调用尚未在真实会话中跑通**：`LlmExtractor` 已接 `ctx.llm.stream()`，但 `collectTurn` 依赖 `session.events` 这一读取方式尚未在真实会话中验证；
+- ~~**自动提取的模型调用尚未在真实会话中跑通**~~ —— **已于 2026-12-01 证实跑通**：本机 `~/.dsh/memory/state/extractions.json` 累计 52 条记录（42 `succeeded` / 10 `empty`），其中 35 个回合实际写入候选共 67 条，三份热记忆文件均有内容。`collectTurn` 改读 `session.snapshotEvents()` 的路径有效；
 - `tsconfig` 中仍有 2 个既有类型错误（`tests/issue-116-projection-context.spec.ts`），本次未触碰该文件；
 - 未 commit。
+
+## 17. 逐条核对记录（2026-12-01）
+
+本节记录对第 1–16 节论断的一次实际代码核对，只列**与文档不符**或**文档未覆盖**的项。核对对象为本仓库 `src/memory/**` 与 DSH `0.2.2-rc.5` 安装包。
+
+### 已作废的文档论断
+
+| 原文位置 | 论断 | 实际 |
+|---|---|---|
+| 第 4 节结构图、7.1 | 新 / 恢复 Agent → HotStore 冻结快照 → system prompt | 已改为 `agent/pre-step` 尾部消息，逐 step 重读磁盘。见修订后的 7.1。 |
+| 7.1 第 4 条 | 同一 Agent 生命周期内使用冻结快照，本回合写入下个生命周期生效 | 作废。当步即可生效，`memory_update` 返回文案“新内容在下一个会话或恢复的 Agent 生效”与实现不符，属待修文案缺陷。 |
+| 7.4 | “在上下文压缩前，只补处理已经完成但尚未提取的回合” | 作废。DSH 无公共压缩钩子，见修订后的 7.4。 |
+| 第 6.1 节 | “自动提取只能整理自动维护的章节；用户显式写入的内容位于受保护章节” | **未实现。** `AGENT_SECTION`、`classifySection`、`protectedSections`、`visibleText({onlyWritable})`、`supersedeEntry` 在 `document.ts` 定义并导出，但生产链路无任何调用点。工具与提取器都能改写任意章节。 |
+
+### 文档未覆盖的实现事实
+
+1. **`memory_update` 的 `machine` 参数对热记忆无效。** `args.machine` 只进入 cold 分支；热记忆文件名来自 `HotStore.machine`（`DSH_MACHINE_NAME` 或主机名）。工具描述中“scope=machine … 必须给 machine”是误导，实际传了也会被忽略。
+2. **自动提取不能 `invalidate`。** `applyCandidate()` 只会产生 `add` 或 `patch`，删除只能由模型的 `memory_update` 触发。写错的事实不会自动清理。
+3. **`patch` 的命中依赖 `supersedes` 字面匹配。** `locateEntry()` 要求与现有条目规范化文本全等或为其唯一前缀；提取器填错即抛错，该候选被 `logger.warn` 记下后**静默丢弃**，纠正不会发生，反而可能在下一轮以新条目形式重复追加。
+4. **超限是报错而非淘汰。** `#writeLocked()` 在 `length > limit` 时抛 `memory limit exceeded`，不自动清理旧条目。工具侧用户可见；抽取侧静默丢弃。记忆只会写满，不会自我轮换。
+5. **冷记忆自动写入缺少元数据。** 提取路径写 cold 时 `kind` 缺省为 `note`、`evidence` 恒为空；`project` 标签只在 scope 为 project 时附加。
+6. **`retain` 的异步语义已被如实描述。** 适配器返回“已提交 ≠ 可召回”，与第 16 节实测一致，无需修正。
+
+### 建议的后续改动（未实施）
+
+- 修 `tools.ts` 中过时的生效时语文案；
+- 决定章节保护是接线还是删除死代码（当前导出给外部使用，属半成品状态）；
+- 为 `memory_update` 补上“本次会话已注入版本”的回执，让模型能判断是否需当场重述；
+- 在 `state/extractions.json` 层面观察候选丢弃率，作为记忆质量的长期指标。
+
+## 18. `session_search` 下线记录（2026-12-01）
+
+第 10 节设计的三个主工具，现在只向模型注册两个。`session_search` **暂停注册**，实现代码保留。
+
+### 实测依据
+
+以下结论来自本机 DSH `0.2.2-rc.5` 的实测，不是文档推断：
+
+1. **关键词分支完全不可用。** `session-query-sqlite` 的 base 配置是 `openAt: never`（`dsh-base/cordis.patch.yml`），`searchSessions` / `searchEvents` 在任何请求规范化之前就抛 `SESSION_QUERY_SEARCH_DISABLED`。实测工具调用即返回该错误。
+2. **即使开启，中文也搜不到。** `unicode61` 把「两个标点之间的整段中文」当作**一个 token**，用 SQLite FTS5 直接验证：单字、双字词、四字词、短语子串全部 0 命中；只有提交完整整句才命中。英文标识符（`systemPrompt`、`sh000832`）正常。
+3. **官方否决的 trigram 反而是中文最优解。** 同样实测：trigram 对 3 字及以上中文是真正的子串匹配（`回测时`、`严格复现`、`记忆插件` 全命中），2 字词仍不命中；英文大小写不敏感子串。README 否决它的理由是「索引体积与双字符 token 支持」，未考虑中文主要场景。
+4. **语义召回已经覆盖同一意图且中文更好。** 同一中文查询经 Hindsight `recall` 一次命中正确事实（`final: 1.04`）。字面检索在中文任务上劣于语义检索。
+5. **`aroundSeq` 参数是空的。** 工具声明了它，`SessionHistoryAdapter.read()` 却没有 `seq` 入参，只能锚定到会话最新事件。声明与行为不符。
+6. **拿不到 session id。** 当前会话可用 `DSH_SESSION_ID` 环境变量；历史会话只能靠目录名枚举。`listSessions()` 服务支持但适配器从未调用。
+
+### 判定
+
+一个答不了自己宣传问题的工具，比没有这个工具更糟：模型会反复撞一条死路。因此**不注册**，而不是保留一个半坏的入口。
+
+### 恢复条件
+
+满足任一即可在 `registerMemoryTools` 追加一行 `deps.registerTool(sessionSearchTool(deps))` 恢复：
+
+- DSH 提供能正确切分中文的 tokenizer（trigram 或等价方案），且全文搜索在某层 patch 中开启；
+- 或插件改用 `filterEvents()` 的字面子串扫描作为中文补充路径（见第 8.4 节）。
+
+代码位置：`src/memory/tools.ts` 的 `sessionSearchTool` 与 `registerMemoryTools` 的文档注释记录了原因与恢复方法；`HistoryPort` 仍保留在 `ToolDeps` 上，`SessionHistoryAdapter` 与其 7 项测试仍在，未删除。

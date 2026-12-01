@@ -161,12 +161,15 @@ describe('agent lifecycle wiring', () => {
     expect(plugin.onPreStep('session-a', [])).toBeUndefined()
   })
 
-  it('registers the three memory tools exactly once', () => {
+  it('registers the two memory tools exactly once', () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
     const plugin = createMemoryPlugin(h.deps)
     plugin.registerTools()
-    expect(h.tools.map(tool => tool.name).sort()).toEqual(['memory_recall', 'memory_update', 'session_search'])
+    // `session_search` is intentionally absent: its backend reaches this machine
+    // with `openAt: 'never'` and the unicode61 tokenizer cannot match Chinese.
+    // See registerMemoryTools in src/memory/tools.ts before re-adding it.
+    expect(h.tools.map(tool => tool.name).sort()).toEqual(['memory_recall', 'memory_update'])
   })
 })
 
