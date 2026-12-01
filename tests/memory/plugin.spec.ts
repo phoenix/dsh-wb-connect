@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   MEMORY_SECTION_NAME,
+  MEMORY_SOURCE_KIND,
   createMemoryPlugin,
   memorySectionText,
   type MemoryPluginDeps,
@@ -31,22 +32,15 @@ function cleanup(): void {
 
 interface Harness {
   readonly deps: MemoryPluginDeps
-  readonly sectionCalls: Array<{ name: string; order: number; text: string; interpolate?: boolean }>
   readonly tools: Array<{ name: string }>
 }
 
 function harness(projectRoot: string, userRoot: string): Harness {
-  const sectionCalls: Harness['sectionCalls'] = []
   const tools: Harness['tools'] = []
   return {
-    sectionCalls,
     tools,
     deps: {
       store: new HotStore({ projectRoot, userRoot, machine: '公司机' }),
-      section: (input) => {
-        sectionCalls.push(input)
-        return () => {}
-      },
       registerTool: (tool: unknown) => {
         tools.push({ name: (tool as { name: string }).name })
         return () => {}
@@ -94,24 +88,48 @@ describe('hot memory prompt section', () => {
 })
 
 describe('agent lifecycle wiring', () => {
-  it('registers the section once per Agent and freezes it for that Agent', async () => {
+  it('injects hot memory as a step message rather than a prompt section', async () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
     await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '起始事实' })
     const plugin = createMemoryPlugin(h.deps)
 
     plugin.onAgentCreated('session-a', join(root, 'repo'))
-    expect(h.sectionCalls).toHaveLength(1)
-    expect(h.sectionCalls[0]?.name).toBe(MEMORY_SECTION_NAME)
-    expect(h.sectionCalls[0]?.interpolate).toBe(false)
-    expect(h.sectionCalls[0]?.text).toContain('起始事实')
+    const injected = plugin.onPreStep('session-a', [])
+    expect(injected).toBeDefined()
+    expect(injected?.role).toBe('user')
+    expect(injected?.source.kind).toBe(MEMORY_SOURCE_KIND)
+    expect(injected?.source.form).toBe('snapshot')
+    expect(injected?.source.sections[0]?.name).toBe(MEMORY_SECTION_NAME)
+    expect(injected?.content[0]?.text).toContain('起始事实')
+  })
 
-    // A later write must not rewrite the frozen snapshot of a live Agent.
+  it('injects nothing on a later step while the memory is unchanged', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '起始事实' })
+    const plugin = createMemoryPlugin(h.deps)
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+
+    const first = plugin.onPreStep('session-a', [])
+    expect(first).toBeDefined()
+    // The loop hands back what the session already holds; the same snapshot
+    // must not be appended again, or every step would spend its tokens twice.
+    const second = plugin.onPreStep('session-a', [first?.content[0]?.text ?? ''])
+    expect(second).toBeUndefined()
+  })
+
+  it('injects the new snapshot once the memory changed', async () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '起始事实' })
+    const plugin = createMemoryPlugin(h.deps)
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+
+    const first = plugin.onPreStep('session-a', [])
     await h.deps.store.update('project', { operation: 'add', section: '项目约定', text: '后来的事实' })
-    plugin.onAgentCreated('session-b', join(root, 'repo'))
-    expect(h.sectionCalls).toHaveLength(2)
-    expect(h.sectionCalls[0]?.text).not.toContain('后来的事实')
-    expect(h.sectionCalls[1]?.text).toContain('后来的事实')
+    const second = plugin.onPreStep('session-a', [first?.content[0]?.text ?? ''])
+    expect(second?.content[0]?.text).toContain('后来的事实')
   })
 
   it('keeps the Agent alive when memory cannot be read', () => {
@@ -127,12 +145,12 @@ describe('agent lifecycle wiring', () => {
       } as unknown as HotStore,
     }
     const plugin = createMemoryPlugin(deps)
-    expect(() => plugin.onAgentCreated('session-a', join(root, 'repo'))).not.toThrow()
-    expect(h.sectionCalls).toHaveLength(0)
+    plugin.onAgentCreated('session-a', join(root, 'repo'))
+    expect(plugin.onPreStep('session-a', [])).toBeUndefined()
     expect(deps.logger.warn).toHaveBeenCalled()
   })
 
-  it('stops injecting for an Agent that was disposed', async () => {
+  it('injects nothing for an Agent that was disposed', async () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
     await h.deps.store.update('user', { operation: 'add', section: '用户偏好', text: '回复简洁' })
@@ -140,6 +158,7 @@ describe('agent lifecycle wiring', () => {
     plugin.onAgentCreated('session-a', join(root, 'repo'))
     plugin.onAgentDisposed('session-a')
     expect(plugin.isTracked('session-a')).toBe(false)
+    expect(plugin.onPreStep('session-a', [])).toBeUndefined()
   })
 
   it('registers the three memory tools exactly once', () => {

@@ -80,21 +80,17 @@ export interface AgentLike {
 /** The per-Agent services this row registers into. */
 export interface ScopedAgentContext {
   readonly llm: unknown
-  readonly systemPrompt: {
-    section: (input: { name: string; order: number; text: string; interpolate: boolean }) => () => void
-  }
   readonly tools: { register: (tool: unknown) => () => void }
-  on: (event: string, listener: (payload: { turn: number }) => void) => () => void
+  on: (event: string, listener: (payload: never) => void) => () => void
 }
 
-/** Prompt section name registered for an Agent's frozen hot memory. */
-export const MEMORY_SECTION_NAME = 'memory:hot'
-
 /**
- * Section order. First-party guidance occupies 0–10200, so this lands after it
- * and reads as background context rather than as operating rules.
+ * Section name carried inside the injected snapshot.
+ *
+ * No longer a registered prompt section — it names the contribution in the
+ * message's `sections`, which is what the GUI renders as the row label.
  */
-export const MEMORY_SECTION_ORDER = 10300
+export const MEMORY_SECTION_NAME = 'memory:hot'
 
 /** A logger shaped like the Cordis one, narrowed to what this plugin uses. */
 export interface MemoryLogger {
@@ -102,16 +98,53 @@ export interface MemoryLogger {
   info(message: string): void
 }
 
+/**
+ * Source kind stamped on every injected memory message.
+ *
+ * Load-bearing: the injection is recognised on later steps by matching this
+ * kind against the session log, so a rename orphans every message already
+ * written and the memory is injected again on the same turn.
+ */
+export const MEMORY_SOURCE_KIND = 'dsh-memory'
+
+/** One model-facing message the pre-step hook hands back to the loop. */
+export interface InjectedMessage {
+  readonly role: 'user'
+  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+  readonly source: {
+    readonly kind: typeof MEMORY_SOURCE_KIND
+    readonly form: 'snapshot'
+    readonly sections: readonly { readonly name: string; readonly text: string }[]
+  }
+}
+
+/**
+ * Build the user-role message that carries hot memory.
+ *
+ * A section on the system prompt would be the shortest path, but the `pi`
+ * preset declares its persona `complete: true`, and DSH restores a complete
+ * section as the SOLE prompt section — every registered section is discarded
+ * at assembly. A pre-step message survives that, and lands at the tail of the
+ * conversation, so a change costs one message instead of the whole prefix.
+ *
+ * @param text - the rendered memory body, already wrapper-prefixed.
+ * @returns the message to append to the step's admitted messages.
+ */
+export function memoryMessage(text: string): InjectedMessage {
+  return {
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: {
+      kind: MEMORY_SOURCE_KIND,
+      form: 'snapshot',
+      sections: [{ name: MEMORY_SECTION_NAME, text }],
+    },
+  }
+}
+
 /** Inputs the plugin needs from its host and from tests. */
 export interface MemoryPluginDeps {
   readonly store: HotStore
-  readonly section: (input: {
-    name: string
-    order: number
-    text: string
-    interpolate: boolean
-  }) => () => void
-  readonly registerTool: (tool: unknown) => () => void
   readonly logger: MemoryLogger
   /** Cold-memory port; absent until Hindsight is configured. */
   readonly cold?: ColdMemoryPort | undefined
@@ -121,12 +154,28 @@ export interface MemoryPluginDeps {
   readonly extraction?: ExtractionRunner | undefined
   /** Model used for extraction, so the runner and the plugin agree. */
   readonly extractorModel?: ExtractorModel | undefined
+  /** Registers the model-facing tools; the host supplies the scoped registry. */
+  readonly registerTool?: ((tool: unknown) => () => void) | undefined
 }
 
 /** What the plugin exposes to its host. */
 export interface MemoryPlugin {
-  /** Handle `agent/created`: resolve the project and register the frozen section. */
+  /**
+   * Handle `agent/created`: resolve the project and remember it for this Agent.
+   *
+   * Memory is no longer registered here. It is delivered per step by
+   * {@link MemoryPlugin.onPreStep}, because a system-prompt section never
+   * reaches the model in a preset that declares a `complete` persona.
+   */
   onAgentCreated(sessionId: string, cwd: string): void
+  /**
+   * Handle `agent/pre-step`: append hot memory for this step, when the session
+   * does not already carry the identical snapshot.
+   * @param sessionId - the Agent proposing the step.
+   * @param seen - texts of memory messages this session already committed.
+   * @returns the message to admit, or undefined when the memory is unchanged.
+   */
+  onPreStep(sessionId: string, seen: readonly string[]): InjectedMessage | undefined
   /** Handle `agent/turn-stopping`: classify the turn and, if warranted, extract. */
   onTurnStopping(sessionId: string, turnId: number, signals: TurnSignals, evidence: TurnSignals extends never ? never : Omit<TurnEvidence, 'sessionId' | 'turnId'>): Promise<void>
   /** Handle `agent/disposed`: forget the tracked Agent. */
@@ -168,6 +217,11 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
 
   return {
     onAgentCreated(sessionId: string, cwd: string): void {
+      tracked.set(sessionId, { projectRoot: resolveProjectRoot(cwd) })
+    },
+
+    onPreStep(sessionId: string, seen: readonly string[]): InjectedMessage | undefined {
+      if (!tracked.has(sessionId)) return undefined
       let text: string
       try {
         text = memorySectionText(deps.store)
@@ -175,17 +229,12 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
         deps.logger.warn(
           `memory: hot memory unavailable for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
         )
-        return
+        return undefined
       }
-      if (text !== '') {
-        deps.section({
-          name: MEMORY_SECTION_NAME,
-          order: MEMORY_SECTION_ORDER,
-          text,
-          interpolate: false,
-        })
-      }
-      tracked.set(sessionId, { projectRoot: resolveProjectRoot(cwd) })
+      // Empty memory adds nothing, and an unchanged snapshot would only spend
+      // tokens: DSH keeps the earlier message in history either way.
+      if (text === '' || seen.includes(text)) return undefined
+      return memoryMessage(text)
     },
 
     async onTurnStopping(sessionId, turnId, signals, evidence): Promise<void> {
@@ -201,6 +250,7 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
     },
 
     registerTools(): void {
+      if (deps.registerTool === undefined) return
       registerMemoryTools({
         store: deps.store,
         logger: deps.logger,
@@ -518,7 +568,6 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
 
     const plugin = createMemoryPlugin({
       store,
-      section: input => agent.ctx.systemPrompt.section(input),
       registerTool: tool => agent.ctx.tools.register(tool as never),
       logger,
       ...(cold === undefined ? {} : { cold }),
@@ -532,11 +581,119 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
         void handleTurnStopping(agent, plugin, store, payload.turn, history, logger)
       }) as never)
     }
+    // Memory rides the step, not the system prompt: the `pi` preset replaces the
+    // whole prompt with a `complete` persona, which discards every registered
+    // section at assembly. A tail message survives that and keeps the cached
+    // prefix intact.
+    agent.ctx.on('agent/pre-step', ((payload: PreStepPayload, next: () => Promise<PreStepDecision>) => {
+      return withHotMemory(agent, plugin, payload, next, logger)
+    }) as never)
     agent.ctx.on('agent/disposed', () => {
       plugin.onAgentDisposed(agent.id)
     })
     return undefined
   }) as never)
+}
+
+/** The slice of the `agent/pre-step` payload this row reads. */
+export interface PreStepPayload {
+  readonly agent: { readonly id: string; readonly session: TurnCollectorSession }
+  readonly messages: readonly StagedMessage[]
+  readonly turn: number
+  readonly step: number
+  readonly signal: AbortSignal
+}
+
+/** One message the loop already holds for this step. */
+export interface StagedMessage {
+  readonly source?: { readonly kind?: string } | undefined
+  readonly content?: unknown
+}
+
+/** Whether the loop wants to enter the step, with the messages it will admit. */
+export type PreStepDecision =
+  | { readonly kind: 'reject' }
+  | { readonly kind: 'enter'; readonly messages: readonly StagedMessage[]; readonly startsRequestSeries?: true }
+
+/**
+ * Read the plain text of any message content shape.
+ * @param content - message content.
+ * @returns concatenated text.
+ */
+function stagedText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map(block => (typeof block === 'object' && block !== null && 'text' in block
+      ? String((block as { text: unknown }).text)
+      : ''))
+    .join('')
+}
+
+/**
+ * Collect the memory messages this session has already been given.
+ *
+ * Read from the committed log rather than kept in a per-Agent field: DSH
+ * replays history on resume, and a field would be empty after a restart and
+ * re-inject memory the conversation already contains.
+ *
+ * A `user/message` event carries the message itself under `data` (`content`,
+ * `source`, `role`, `id`) — NOT nested under `data.message`, which is how the
+ * turn collector reads it. Reading the nested shape alone yields no text at
+ * all, and the deduplication then never matches, so every step re-injects.
+ * @param session - the Agent's session.
+ * @returns the text of every message this row produced.
+ */
+export function seenMemoryTexts(session: TurnCollectorSession): string[] {
+  const texts: string[] = []
+  for (const raw of readEvents(session)) {
+    if (typeof raw !== 'object' || raw === null) continue
+    const event = raw as {
+      type?: string
+      data?: { message?: StagedMessage; content?: unknown; source?: { kind?: string } }
+    }
+    if (event.type !== 'user/message') continue
+    const data = event.data
+    if (data === undefined) continue
+    // Accept both shapes: the durable log puts the message directly under
+    // `data`, while a synthetic event may nest it under `data.message`.
+    const nested = data.message
+    const source = nested?.source ?? data.source
+    if (source?.kind !== MEMORY_SOURCE_KIND) continue
+    const text = stagedText(nested?.content ?? data.content)
+    if (text !== '') texts.push(text)
+  }
+  return texts
+}
+
+/**
+ * Append hot memory to one step, reporting failures without blocking the step.
+ * @param agent - the Agent proposing the step.
+ * @param plugin - the memory plugin.
+ * @param payload - the pre-step payload.
+ * @param next - the rest of the waterfall.
+ * @param logger - diagnostic sink.
+ * @returns the decision the loop should act on.
+ */
+export async function withHotMemory(
+  agent: { readonly id: string },
+  plugin: MemoryPlugin,
+  payload: PreStepPayload,
+  next: () => Promise<PreStepDecision>,
+  logger: MemoryLogger,
+): Promise<PreStepDecision> {
+  const decision = await next()
+  if (decision.kind === 'reject') return decision
+  try {
+    const injected = plugin.onPreStep(agent.id, seenMemoryTexts(payload.agent.session))
+    if (injected === undefined) return decision
+    return { ...decision, messages: [...decision.messages, injected] }
+  } catch (error) {
+    logger.warn(
+      `memory: step ${payload.turn}.${payload.step} injection skipped: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return decision
+  }
 }
 
 /**

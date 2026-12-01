@@ -685,10 +685,81 @@ declare function isMemoryCardUpdate(value: unknown): value is MemoryCardUpdate;
 //#region src/memory/plugin.d.ts
 /** Stable Cordis plugin name for the memory row. */
 declare const name = "memory-orchestrator";
+/**
+ * Section name carried inside the injected snapshot.
+ *
+ * No longer a registered prompt section — it names the contribution in the
+ * message's `sections`, which is what the GUI renders as the row label.
+ */
+declare const MEMORY_SECTION_NAME = "memory:hot";
 /** A logger shaped like the Cordis one, narrowed to what this plugin uses. */
 interface MemoryLogger {
   warn(message: string): void;
   info(message: string): void;
+}
+/**
+ * Source kind stamped on every injected memory message.
+ *
+ * Load-bearing: the injection is recognised on later steps by matching this
+ * kind against the session log, so a rename orphans every message already
+ * written and the memory is injected again on the same turn.
+ */
+declare const MEMORY_SOURCE_KIND = "dsh-memory";
+/** One model-facing message the pre-step hook hands back to the loop. */
+interface InjectedMessage {
+  readonly role: 'user';
+  readonly content: readonly {
+    readonly type: 'text';
+    readonly text: string;
+  }[];
+  readonly source: {
+    readonly kind: typeof MEMORY_SOURCE_KIND;
+    readonly form: 'snapshot';
+    readonly sections: readonly {
+      readonly name: string;
+      readonly text: string;
+    }[];
+  };
+}
+/**
+ * Build the user-role message that carries hot memory.
+ *
+ * A section on the system prompt would be the shortest path, but the `pi`
+ * preset declares its persona `complete: true`, and DSH restores a complete
+ * section as the SOLE prompt section — every registered section is discarded
+ * at assembly. A pre-step message survives that, and lands at the tail of the
+ * conversation, so a change costs one message instead of the whole prefix.
+ *
+ * @param text - the rendered memory body, already wrapper-prefixed.
+ * @returns the message to append to the step's admitted messages.
+ */
+declare function memoryMessage(text: string): InjectedMessage;
+/** What the plugin exposes to its host. */
+interface MemoryPlugin {
+  /**
+   * Handle `agent/created`: resolve the project and remember it for this Agent.
+   *
+   * Memory is no longer registered here. It is delivered per step by
+   * {@link MemoryPlugin.onPreStep}, because a system-prompt section never
+   * reaches the model in a preset that declares a `complete` persona.
+   */
+  onAgentCreated(sessionId: string, cwd: string): void;
+  /**
+   * Handle `agent/pre-step`: append hot memory for this step, when the session
+   * does not already carry the identical snapshot.
+   * @param sessionId - the Agent proposing the step.
+   * @param seen - texts of memory messages this session already committed.
+   * @returns the message to admit, or undefined when the memory is unchanged.
+   */
+  onPreStep(sessionId: string, seen: readonly string[]): InjectedMessage | undefined;
+  /** Handle `agent/turn-stopping`: classify the turn and, if warranted, extract. */
+  onTurnStopping(sessionId: string, turnId: number, signals: TurnSignals, evidence: TurnSignals extends never ? never : Omit<TurnEvidence, 'sessionId' | 'turnId'>): Promise<void>;
+  /** Handle `agent/disposed`: forget the tracked Agent. */
+  onAgentDisposed(sessionId: string): void;
+  /** Register the three model-facing tools. */
+  registerTools(): void;
+  /** Whether an Agent is currently tracked. */
+  isTracked(sessionId: string): boolean;
 }
 /** Plugin configuration. Cold memory stays off until a user configures it. */
 interface Config {
@@ -770,6 +841,59 @@ declare function saveCardConfig(ctx: Context, update: MemoryCardUpdate): Promise
  * @param config - resolved plugin configuration.
  */
 declare function apply(ctx: Context, config: Config): void;
+/** The slice of the `agent/pre-step` payload this row reads. */
+interface PreStepPayload {
+  readonly agent: {
+    readonly id: string;
+    readonly session: TurnCollectorSession;
+  };
+  readonly messages: readonly StagedMessage[];
+  readonly turn: number;
+  readonly step: number;
+  readonly signal: AbortSignal;
+}
+/** One message the loop already holds for this step. */
+interface StagedMessage {
+  readonly source?: {
+    readonly kind?: string;
+  } | undefined;
+  readonly content?: unknown;
+}
+/** Whether the loop wants to enter the step, with the messages it will admit. */
+type PreStepDecision = {
+  readonly kind: 'reject';
+} | {
+  readonly kind: 'enter';
+  readonly messages: readonly StagedMessage[];
+  readonly startsRequestSeries?: true;
+};
+/**
+ * Collect the memory messages this session has already been given.
+ *
+ * Read from the committed log rather than kept in a per-Agent field: DSH
+ * replays history on resume, and a field would be empty after a restart and
+ * re-inject memory the conversation already contains.
+ *
+ * A `user/message` event carries the message itself under `data` (`content`,
+ * `source`, `role`, `id`) — NOT nested under `data.message`, which is how the
+ * turn collector reads it. Reading the nested shape alone yields no text at
+ * all, and the deduplication then never matches, so every step re-injects.
+ * @param session - the Agent's session.
+ * @returns the text of every message this row produced.
+ */
+declare function seenMemoryTexts(session: TurnCollectorSession): string[];
+/**
+ * Append hot memory to one step, reporting failures without blocking the step.
+ * @param agent - the Agent proposing the step.
+ * @param plugin - the memory plugin.
+ * @param payload - the pre-step payload.
+ * @param next - the rest of the waterfall.
+ * @param logger - diagnostic sink.
+ * @returns the decision the loop should act on.
+ */
+declare function withHotMemory(agent: {
+  readonly id: string;
+}, plugin: MemoryPlugin, payload: PreStepPayload, next: () => Promise<PreStepDecision>, logger: MemoryLogger): Promise<PreStepDecision>;
 /**
  * The slice of a Session this module reads.
  *
@@ -1075,4 +1199,4 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, SessionHistoryAdapter, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, ignoreHint, isGitIgnored, isInsideGitWorkTree, isMemoryCardUpdate, isSubstantive, memoryFilePathFor, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderMemoryDocument, resolveProjectRoot, saveCardConfig, sessionSearchTool, supersedeEntry, visibleText };
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, ignoreHint, isGitIgnored, isInsideGitWorkTree, isMemoryCardUpdate, isSubstantive, memoryFilePathFor, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderMemoryDocument, resolveProjectRoot, saveCardConfig, seenMemoryTexts, sessionSearchTool, supersedeEntry, visibleText, withHotMemory };
