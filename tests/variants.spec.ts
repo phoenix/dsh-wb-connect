@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkBuddyCredentialStore, desktopAuthCandidatesFor, parseWorkBuddyAuth } from '../src/auth.ts'
 import { FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, WorkBuddyCatalog } from '../src/catalog.ts'
 import { AI_VARIANT, CN_VARIANT, variantFor, WORKBUDDY_VARIANTS } from '../src/variants.ts'
-import { modelWithCurrentPromotion, parseModelCatalog, prepareInternationalChatBody, WorkBuddyUpstreamClient } from '../src/upstream.ts'
+import { modelWithCurrentPromotion, parseModelCatalog, prepareInternationalChatBody, promotionDetailOf, WorkBuddyUpstreamClient } from '../src/upstream.ts'
 
 /**
  * The two-variant contract. Both products share one auth directory and repeat
@@ -678,6 +678,72 @@ describe('CN promotion shapes', () => {
     const expired = modelWithCurrentPromotion(model([labelOnly], 'x0.08'), noonShanghai)
     expect(expired.billing?.credits).toBe('x0.08')
     expect(expired.billing?.rateUnknown).toBeUndefined()
+  })
+
+  // The tooltip facts. The badge is only a label; a user deciding which model to
+  // pick needs the hours and the size of the cut, and both are already parsed.
+  describe('promotionDetailOf', () => {
+    it('reports the window and the multiplier while the discount runs', () => {
+      const detail = promotionDetailOf(model([nightEntry, dayEntry]), nightShanghai)
+      expect(detail).toEqual({
+        label: '夜间折扣',
+        window: '23:00–7:50',
+        timezone: 'Asia/Shanghai',
+        factor: 0.5,
+      })
+    })
+
+    it('states that the badge stands while the discount is not running', () => {
+      // The daytime half: same badge, no discount. Saying so is what stops the
+      // badge beside a full price from reading as a contradiction. The hours
+      // reported are the NIGHT window the discount belongs to, not the daytime
+      // companion entry's own hours — "23:00–7:50, half price, not now" is the
+      // useful answer, while "7:50–23:00, no price" tells the reader nothing.
+      const detail = promotionDetailOf(model([nightEntry, dayEntry]), noonShanghai)
+      expect(detail).toEqual({
+        label: '夜间折扣',
+        window: '23:00–7:50',
+        timezone: 'Asia/Shanghai',
+        factor: 0.5,
+        notRunningNow: true,
+      })
+    })
+
+    it('reports a label-only entry without inventing a multiplier', () => {
+      const labelOnly = {
+        label: '夜间折扣',
+        daily: [{ start: '0:00', end: '23:59' }],
+        timezone: 'Asia/Shanghai',
+        priority: 50,
+      }
+      // No `factor`: the upstream never published the discounted figure, so none
+      // is invented. It is still "not running" in the pricing sense — there is
+      // no discount to charge — which is exactly what a reader needs to know
+      // beside an unchanged price.
+      expect(promotionDetailOf(model([labelOnly], 'x0.11'), noonShanghai)).toEqual({
+        label: '夜间折扣',
+        window: '0:00–23:59',
+        timezone: 'Asia/Shanghai',
+        notRunningNow: true,
+      })
+    })
+
+    it('says nothing for a row with no promotions at all', () => {
+      const plain = { id: 'hy4', name: 'Hy4', contextWindow: 1000, maxTokens: 100, supportsImages: true }
+      expect(promotionDetailOf(plain, noonShanghai)).toBeUndefined()
+    })
+
+    it('says nothing once every entry has expired', () => {
+      const ended = {
+        label: '限时免费',
+        factor: 0,
+        start: Date.parse('2026-11-16T00:00:00+08:00'),
+        end: Date.parse('2026-12-01T00:00:00+08:00'),
+        activeOnly: true,
+        priority: 200,
+      }
+      expect(promotionDetailOf(model([ended]), noonShanghai)).toBeUndefined()
+    })
   })
 })
 

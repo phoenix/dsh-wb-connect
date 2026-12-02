@@ -196,6 +196,90 @@ describe('WorkBuddy adapter model descriptors', () => {
   })
 })
 
+describe('catalog decoration: rate on the name, promo badge on the badge field', () => {
+  /**
+   * The composer seat renders `model.name` and `model.badge`, and nothing else —
+   * so the rate MUST ride the name (it has no field of its own) while the promo
+   * badge MUST ride `badge` (that is what the host paints as a tinted pill).
+   * Concatenating both into the name, which is what this plugin used to do, is
+   * exactly why the seat showed plain text where the card showed chips.
+   */
+  function listed(promotions: readonly unknown[], credits = 'x0.79') {
+    const catalog = new WorkBuddyCatalog([{
+      id: 'glm-5.2',
+      name: 'GLM-5.2',
+      contextWindow: 1_000,
+      maxTokens: 32_000,
+      supportsImages: false,
+      billing: { credits, free: false, badges: ['夜间折扣'] },
+      promotions: promotions as never,
+    }])
+    const { adapter } = createWorkBuddyAdapter({
+      catalog,
+      store: {} as WorkBuddyCredentialStore,
+      shim: {
+        ready: Promise.resolve(),
+        baseUrl: () => 'http://127.0.0.1:1',
+        token: () => 'test-token',
+        close: async () => {},
+      } as WorkBuddyShim,
+    })
+    return { adapter, catalog }
+  }
+
+  /** The live night-discount entry: factor 0.5 on the night hours only. */
+  const nightEntry = {
+    label: '夜间折扣',
+    factor: 0.5,
+    daily: [{ start: '23:00', end: '7:50' }],
+    timezone: 'Asia/Shanghai',
+    priority: 100,
+  }
+
+  it('keeps the badge out of the name and puts it on the badge field', async () => {
+    const { adapter } = listed([nightEntry])
+    const model = (await adapter.listModels(WORKBUDDY_PROVIDER)).find(entry => entry.id === 'glm-5.2')
+    // The name carries the rate and ONLY the rate. Which rate is the clock's
+    // business (the promotion scales it inside its window), so the assertion is
+    // about the shape: a name plus one multiplier, never a badge glued on.
+    expect(model?.name).toMatch(/^GLM-5\.2 · x\d+\.\d{2}$/u)
+    expect(model?.name).not.toContain('夜间折扣')
+    expect(model?.badge).toEqual({ text: '夜间折扣', tone: 'success' })
+  })
+
+  it('states the hours and the discount on the hover caption', async () => {
+    // The caption rides `description`, which the picker never prints, so it is
+    // available as a tooltip without costing a second read. It states the WINDOW
+    // and the SIZE of the cut regardless of whether the window is open right
+    // now — "when does this hold, and how much" is the question either way.
+    const { adapter } = listed([nightEntry])
+    const model = (await adapter.listModels(WORKBUDDY_PROVIDER)).find(entry => entry.id === 'glm-5.2')
+    expect(model?.description).toContain('23:00–7:50')
+    expect(model?.description).toContain('50% off')
+  })
+
+  it('omits both fields for a row with no promotion at all', async () => {
+    const catalog = new WorkBuddyCatalog([{
+      id: 'plain', name: 'Plain', contextWindow: 1_000, maxTokens: 32_000,
+      supportsImages: false, billing: { credits: 'x0.10', free: false },
+    }])
+    const { adapter } = createWorkBuddyAdapter({
+      catalog,
+      store: {} as WorkBuddyCredentialStore,
+      shim: {
+        ready: Promise.resolve(),
+        baseUrl: () => 'http://127.0.0.1:1',
+        token: () => 'test-token',
+        close: async () => {},
+      } as WorkBuddyShim,
+    })
+    const model = (await adapter.listModels(WORKBUDDY_PROVIDER))[0]
+    expect(model?.name).toBe('Plain · x0.10')
+    expect(model?.badge).toBeUndefined()
+    expect(model?.description).toBeUndefined()
+  })
+})
+
 describe('request-image contract across host generations', () => {
   /**
    * The exact failure observed on ≤0.1.5 hosts: a

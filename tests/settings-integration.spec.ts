@@ -230,6 +230,10 @@ describe('WorkBuddy Host settings integration', () => {
     expect(byId.get('glm-5v-turbo')?.name).toBe('GLM-5v-Turbo · x0.71')
     expect(byId.get('glm-5.2')?.description).toBeUndefined()
     expect(byId.get('glm-5.3')?.description).toBeUndefined()
+    // Promo badges ride the host's own badge field, not the name: that is what
+    // the picker renders as a tinted pill, so the seat and the card finally
+    // agree on the same presentation instead of plain text versus chips.
+    expect(byId.get('glm-5.2')?.badge).toBeUndefined()
 
     // Thinking controls are declared-set-only: models whose upstream row
     // carries `supportedEfforts` expose exactly those efforts; rows without a

@@ -44,6 +44,7 @@ interface Harness {
 /** Which slot registrations exist as declarations (callback fires at inject). */
 const ALL_SLOTS = [
   'settings.plugin.item', 'plugins.bundle.config', 'settings.section', 'conversation.input.right', 'shell.overlay',
+  'conversation.input.model.label',
 ]
 
 /**
@@ -75,8 +76,15 @@ function harness(options: {
     register: (slotOptions: any) => {
       const failure = options.failRegister?.(slotOptions.name, slotOptions.key, slotOptions.id)
       if (failure !== undefined) throw new Error(failure)
-      registered.push({ name: slotOptions.name, key: slotOptions.key, id: slotOptions.id })
+      registered.push({
+        name: slotOptions.name,
+        ...slotOptions.key === undefined ? {} : { key: slotOptions.key },
+        ...slotOptions.id === undefined ? {} : { id: slotOptions.id },
+      })
     },
+    // The model-label seat reads this before claiming a `single` cell: an empty
+    // list means nobody holds it, which is the state a bare harness models.
+    entriesOfSlot: () => [],
   }
 
   const ctx: any = {
@@ -115,6 +123,7 @@ const ALL_REGISTRATIONS: RecordedRegistration[] = [
   { name: 'plugins.bundle.config', key: BUNDLE_NAME },
   { name: 'settings.section', id: 'workbuddy' },
   { name: 'conversation.input.right', id: 'workbuddy-probe' },
+  { name: 'conversation.input.model.label' },
 ]
 
 afterEach(() => {
@@ -128,7 +137,7 @@ describe('client contribution isolation', () => {
     expect(h.registered).toEqual(ALL_REGISTRATIONS)
     expect(h.injectedSlots).toEqual([
       'shell.overlay', 'settings.plugin.item', 'settings.plugin.item', 'plugins.bundle.config', 'settings.section',
-      'conversation.input.right',
+      'conversation.input.right', 'conversation.input.model.label',
     ])
     expect(h.enteredModelDirectories()).toBe(true)
     expect(h.errors).toHaveLength(0)
@@ -148,6 +157,7 @@ describe('client contribution isolation', () => {
       { name: 'plugins.bundle.config', key: BUNDLE_NAME },
       { name: 'settings.section', id: 'workbuddy' },
       { name: 'conversation.input.right', id: 'workbuddy-probe' },
+      { name: 'conversation.input.model.label' },
     ])
     expect(h.errors).toHaveLength(1)
     expect(String(h.errors[0])).toContain('settings.plugin.item card "workbuddy"')
@@ -165,6 +175,7 @@ describe('client contribution isolation', () => {
       { name: 'settings.plugin.item', key: 'workbuddy-ai' },
       { name: 'settings.section', id: 'workbuddy' },
       { name: 'conversation.input.right', id: 'workbuddy-probe' },
+      { name: 'conversation.input.model.label' },
     ])
     expect(h.errors).toHaveLength(1)
     expect(String(h.errors[0])).toContain('plugins.bundle.config page')
@@ -184,6 +195,7 @@ describe('client contribution isolation', () => {
       { name: 'settings.plugin.item', key: 'workbuddy-ai' },
       { name: 'plugins.bundle.config', key: BUNDLE_NAME },
       { name: 'conversation.input.right', id: 'workbuddy-probe' },
+      { name: 'conversation.input.model.label' },
     ])
     expect(h.errors).toHaveLength(1)
     expect(String(h.errors[0])).toContain('settings.section page')
@@ -196,7 +208,7 @@ describe('client contribution isolation', () => {
       ? 'slot conversation.input.right is not declared'
       : undefined })
     expect(() => apply(h.ctx)).not.toThrow()
-    expect(h.registered).toEqual(ALL_REGISTRATIONS.slice(0, 5))
+    expect(h.registered).toEqual([...ALL_REGISTRATIONS.slice(0, 5), ALL_REGISTRATIONS[6]!])
     expect(h.enteredModelDirectories()).toBe(true)
     expect(h.errors).toHaveLength(1)
     expect(String(h.errors[0])).toContain('conversation probe control')
@@ -219,6 +231,6 @@ describe('client contribution isolation', () => {
     expect(h.registered).toEqual([])
     expect(h.injectedSlots).toEqual([])
     expect(h.enteredModelDirectories()).toBe(true)
-    expect(h.errors).toHaveLength(6)
+    expect(h.errors).toHaveLength(7)
   })
 })

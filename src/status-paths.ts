@@ -194,6 +194,24 @@ export interface WorkBuddyWebCredits {
   history?: readonly WorkBuddyWebCreditHistory[]
 }
 
+/** One model's current promotion, as both the card and the picker describe it. */
+export interface WorkBuddyWebPromotion {
+  /** Badge label as the upstream wrote it, e.g. `夜间折扣`. */
+  label: string
+  /** The daily hours, already spelled for display, e.g. `23:00–7:50`. */
+  window?: string
+  /** The IANA zone {@link window} is written in. */
+  timezone?: string
+  /** Multiplier applied while running; absent for a label-only entry. */
+  factor?: number
+  /**
+   * The badge stands but the discount is not running right now: the price on
+   * screen is the full one. Stated explicitly because a night badge beside a
+   * full price is exactly the pairing that used to look like a bug.
+   */
+  notRunningNow?: true
+}
+
 /** Billing convenience facts for one model, rendered as card badges. */
 export interface WorkBuddyWebModelBadge {
   id: string
@@ -202,6 +220,16 @@ export interface WorkBuddyWebModelBadge {
   free?: boolean
   /** Promotional badges, e.g. `限时免费`, `夜间折扣`. */
   badges?: readonly string[]
+  /**
+   * What the row's current promotion actually means: its daily window and the
+   * multiplier it applies, when the upstream states them.
+   *
+   * The badge is only a label, and the card used to draw it beside a full price
+   * with no way to tell whether the price was already discounted. This is the
+   * same fact the picker states in its tooltip, so both surfaces answer "when
+   * does this hold, and how much does it cut" identically.
+   */
+  promotion?: WorkBuddyWebPromotion
   /**
    * Credits multiplier in display form, e.g. `x0.79`. Unlike the model
    * picker's copy, the card renders through the browser locale, so this value

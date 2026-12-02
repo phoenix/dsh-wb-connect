@@ -11,12 +11,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyUpstreamClient } from './upstream.ts'
-import { normalizeCredits } from './upstream.ts'
+import { normalizeCredits, promotionDetailOf } from './upstream.ts'
 import type { WorkBuddyModelInfo } from './catalog.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { WORKBUDDY_STATUS_PATH } from './status-paths.ts'
 import type { WorkBuddyWebCatalog, WorkBuddyWebCredits, WorkBuddyWebModelBadge, WorkBuddyWebProbeSection, WorkBuddyWebStatus, WorkBuddyWebVisibilitySection } from './status-paths.ts'
-
 export { WORKBUDDY_STATUS_PATH } from './status-paths.ts'
 export type { WorkBuddyWebStatus } from './status-paths.ts'
 
@@ -143,11 +142,26 @@ export async function workBuddyWebStatus(
       const supported = model.supportedContextWindows ?? []
       const maxContextWindow = supported.length > 0 ? Math.max(...supported) : undefined
       const defaultContextWindow = model.defaultContextWindow ?? model.contextWindow
+      // Re-derived per read, like the badge itself: a promotion's window is a
+      // function of the clock, and a detail frozen at fetch time would describe
+      // hours that no longer apply.
+      const detail = promotionDetailOf(model)
+      const promotion = detail === undefined ? undefined : {
+        label: detail.label,
+        ...detail.window === undefined ? {} : { window: detail.window },
+        ...detail.timezone === undefined ? {} : { timezone: detail.timezone },
+        ...detail.factor === undefined ? {} : { factor: detail.factor },
+        ...detail.notRunningNow === undefined ? {} : { notRunningNow: detail.notRunningNow },
+      }
       return {
         id: model.id,
         name: model.name,
         ...model.billing?.free === true ? { free: true as const } : {},
         ...model.billing?.badges !== undefined && model.billing.badges.length > 0 ? { badges: model.billing.badges } : {},
+        // The window and multiplier behind the badge. Both surfaces state them
+        // the same way, which is what keeps "夜间折扣 beside a full price" from
+        // reading as a contradiction: the pairing is explained, not implied.
+        ...promotion === undefined ? {} : { promotion },
         ...rate === undefined ? {} : { credits: rate },
         // The rate is deliberately withheld for a row whose price cannot be
         // vouched for (a promotion that has ended but is still baked into the

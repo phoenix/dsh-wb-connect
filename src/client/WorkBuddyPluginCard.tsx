@@ -297,6 +297,35 @@ function probeChipStyleFor(result: { validation: string, efforts: readonly strin
 }
 
 /**
+ * One line describing what a promotion actually means, for a `title` tooltip.
+ *
+ * The badge says `夜间折扣`; a reader deciding whether to pay for a model needs
+ * the hours and the size of the cut. Both come from the status document so the
+ * card and the picker's chip state the same facts in the same words.
+ *
+ * Returns undefined when the row carries no promotion detail, so the caller can
+ * attach no `title` at all rather than an empty one (an empty `title` still pops
+ * a blank tooltip on hover).
+ */
+function promotionHint(
+  promotion: WorkBuddyWebModelBadge['promotion'],
+  t: WorkBuddyPluginCardInjected['t'],
+): string | undefined {
+  if (promotion === undefined) return undefined
+  const parts: string[] = []
+  if (promotion.window !== undefined) {
+    parts.push(promotion.window === '' ? t('promoWindow', { window: promotion.window, timezone: '' })
+      : t('promoWindow', { window: promotion.window, timezone: promotion.timezone ?? '' }).replace('（）', ''))
+  }
+  if (promotion.factor === 0) parts.push(t('promoFree'))
+  else if (promotion.factor !== undefined) parts.push(t('promoFactor', { percent: String(Math.round((1 - promotion.factor) * 100)) }))
+  // A standing badge outside its hours is the pairing users misread as a bug,
+  // so it is stated rather than left to be inferred from the numbers.
+  if (promotion.notRunningNow === true) parts.push(t('promoNotRunning'))
+  return parts.length === 0 ? undefined : parts.join(' · ')
+}
+
+/**
  * Localize an upstream promotional badge label, with an unknown-badge fallback.
  *
  * The CN catalog spells badges in Chinese (`限时免费`, `夜间折扣`); the
@@ -591,15 +620,19 @@ function ModelOfferRow({ model, t }: {
   model: WorkBuddyWebModelBadge
   t: WorkBuddyPluginCardInjected['t']
 }): React.ReactNode {
+  // The hint rides the badge chip, not the row: hovering the model name should
+  // not pop a tooltip, but hovering the promotion chip answers "when, and how
+  // much" — the question the chip raises.
+  const hint = promotionHint(model.promotion, t)
   return (
     <div style={modelOfferStyle}>
       <div style={quotaLabelStyle}>
         <span>{model.name}</span>
         <span style={modelBadgeStyle}>
           {model.badges?.map(badge => (
-            <span key={badge} style={modelBadgeChipStyle}>{modelBadgeLabel(badge, t)}</span>
+            <span key={badge} style={modelBadgeChipStyle} title={hint}>{modelBadgeLabel(badge, t)}</span>
           ))}
-          {needsFreeChip(model.free, model.badges) ? <span style={modelBadgeChipStyle}>{t('freeModel')}</span> : null}
+          {needsFreeChip(model.free, model.badges) ? <span style={modelBadgeChipStyle} title={hint}>{t('freeModel')}</span> : null}
         </span>
       </div>
       {model.credits === undefined
@@ -722,9 +755,9 @@ function ContextTable({ models, t, useMaximumContextWindow, contextPreferenceDis
                   <span style={modelBadgeStyle}>
                     <span>{model.name}</span>
                     {model.badges?.map(badge => (
-                      <span key={badge} style={modelBadgeChipStyle}>{modelBadgeLabel(badge, t)}</span>
+                      <span key={badge} style={modelBadgeChipStyle} title={promotionHint(model.promotion, t)}>{modelBadgeLabel(badge, t)}</span>
                     ))}
-                    {needsFreeChip(model.free, model.badges) ? <span style={modelBadgeChipStyle}>{t('freeModel')}</span> : null}
+                    {needsFreeChip(model.free, model.badges) ? <span style={modelBadgeChipStyle} title={promotionHint(model.promotion, t)}>{t('freeModel')}</span> : null}
                   </span>
                   {model.credits === undefined ? null
                     : <span style={modelRateStyle}>{model.credits}</span>}

@@ -1708,6 +1708,31 @@ export interface WorkBuddyPromotionWindow {
   end: string
 }
 
+/**
+ * What a tooltip can say about the promotion covering one model.
+ *
+ * Deliberately display-shaped rather than a dump of {@link WorkBuddyPromotion}:
+ * the host seam carries no locale service, so the card and the picker both
+ * render these fields as they are. Keeping the raw entry out of it also means a
+ * future parse change cannot silently widen what crosses to the browser.
+ */
+export interface WorkBuddyPromotionDetail {
+  /** Badge label as the upstream wrote it, e.g. `夜间折扣`. */
+  label: string
+  /** The daily hours, already spelled for display, e.g. `23:00–7:50`. */
+  window?: string
+  /** The IANA zone {@link window} is written in. */
+  timezone?: string
+  /** Multiplier applied while running; absent for a label-only entry. */
+  factor?: number
+  /**
+   * The badge stands but the discount is not running right now — the CN
+   * night-discount pairs' daytime entry, and what makes a full price beside a
+   * night badge honest.
+   */
+  notRunningNow?: true
+}
+
 /** `'HH:mm'` → minutes since midnight, or undefined for anything unrecognized. */
 function minutesOfClock(value: unknown): number | undefined {
   if (typeof value !== 'string') return undefined
@@ -2025,6 +2050,60 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
     },
   }
 }
+/**
+ * The promotion detail a tooltip shows for one model, or undefined when there
+ * is nothing to add to the badge label.
+ *
+ * The badge alone says `夜间折扣`; a user deciding which model to pick wants to
+ * know WHEN that price holds and HOW MUCH it cuts. Both facts are already
+ * parsed (see {@link WorkBuddyPromotion}) and the badge is only the label, so
+ * they are surfaced here rather than in the label string — the host's picker
+ * renders the badge as one pill and cannot carry a second line.
+ *
+ * Same clock rules as the badge: the candidate is the promotion that is RUNNING
+ * now, falling back to the one whose badge stands outside its hours. A
+ * label-only entry (no `factor`) still contributes its window, which is what
+ * makes "夜间折扣 23:00–7:50" honest even though the upstream never published a
+ * discounted figure for it.
+ *
+ * @param model - one catalog row, after {@link modelWithCurrentPromotion}.
+ * @param now - the instant the detail is for.
+ * @returns the window and discount facts, or undefined when neither is known.
+ */
+export function promotionDetailOf(model: WorkBuddyUpstreamModel, now = Date.now()): WorkBuddyPromotionDetail | undefined {
+  const promotions = model.promotions
+  if (promotions === undefined || promotions.length === 0) return undefined
+  const byPriority = [...promotions].sort((a, b) => b.priority - a.priority)
+  // Three questions, in order, because they answer different things:
+  //
+  // 1. Is a discount charging right now? Then that entry's own hours and factor
+  //    are the answer.
+  // 2. Otherwise, is there an offer still valid that states a factor? The CN
+  //    feed publishes the night entry (factor, night hours) beside a daytime
+  //    companion carrying the same badge and no discount. At noon the DAY entry
+  //    is the one "running", but its hours say nothing a reader wants — the
+  //    useful answer is "the night window, half price, not now". So a stated
+  //    offer whose lifetime still holds wins over whichever label happens to be
+  //    inside its own window.
+  // 3. Failing both, the standing badge is label-only: report its hours and say
+  //    plainly that no discount is running.
+  const charged = byPriority.find(candidate => candidate.factor !== undefined && promotionRunsAt(candidate, now))
+  const offered = charged ?? byPriority.find(candidate =>
+    candidate.factor !== undefined && withinLifetime(candidate, now) && candidate.dailyUnusable !== true)
+  const badge = offered ?? byPriority.find(candidate => promotionRunsAt(candidate, now))
+    ?? byPriority.find(candidate => promotionStandsAt(candidate, now))
+  if (badge === undefined) return undefined
+  const windows = badge.dailyUnusable === true ? undefined : badge.daily
+  const window = windows?.map(entry => `${entry.start}–${entry.end}`).join(', ')
+  return {
+    label: badge.label,
+    ...window === undefined || window === '' ? {} : { window },
+    ...badge.timezone === undefined ? {} : { timezone: badge.timezone },
+    ...badge.factor === undefined ? {} : { factor: badge.factor },
+    ...charged !== undefined ? {} : { notRunningNow: true as const },
+  }
+}
+
 /**
  * Apply the international endpoint's extra chat requirement: the first message
  * must be a system prompt.

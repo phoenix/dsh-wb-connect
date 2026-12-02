@@ -10,7 +10,7 @@ import { createProvider } from '@earendil-works/pi-ai'
 import type { Api, AuthContext, CredentialStore, Model, ModelThinkingLevel, Provider, ThinkingLevelMap } from '@earendil-works/pi-ai'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { ReasoningEffortId, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
-import type { LlmModelInfo, LlmResolvedModelInfo, PreparedAdapterCall, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
+import type { LlmModelBadge, LlmModelInfo, LlmResolvedModelInfo, PreparedAdapterCall, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { PiAiAdapterOptions, ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -18,7 +18,7 @@ import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import type { WorkBuddyProbeRecord } from './probe-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { normalizeCredits, type WorkBuddyRegion } from './upstream.ts'
+import { normalizeCredits, promotionDetailOf, type WorkBuddyRegion } from './upstream.ts'
 
 /** Provider route this bundle owns. */
 export const WORKBUDDY_PROVIDER = 'workbuddy'
@@ -122,14 +122,15 @@ function withLegacyImageBudget(store: AttachmentStore): AttachmentStore {
 const RATE_SEPARATOR = ' · '
 
 /**
- * Append the billing rate to one model's display name.
+ * The billing rate as it rides a model's display name.
  *
- * The rate AND the declared promo badges ride the *name* alone: since DSH
- * 0.1.2 the composer's model seat (`ModelSelect`) renders `model.name` only —
- * `description` is no longer read there at all (the 0.1.1-era client rendered
- * it, which is why the badges used to be visible in the seat). The `/model`
- * popup renders the name too, so a separate `description` copy would either
- * duplicate (rate) or vanish (badges) depending on client generation.
+ * Only the RATE goes into the name now. The promo badges (`限时免费`,
+ * `夜间折扣`) used to be concatenated here too, which is why the composer
+ * seat showed them as plain text while the settings card showed them as tinted
+ * chips. The host has carried a first-class badge field all along
+ * (`LlmModelInfo.badge` → `ModelCatalogModel.badge`, rendered by `ModelSelect`
+ * as a `Tag`), so the badges moved there and this suffix is back to the one
+ * fact that has no field of its own.
  *
  * This is display-only and cannot affect routing: the wire request is built
  * from `model.id` (pi-ai's completions API sets `model: model.id`), the
@@ -139,24 +140,97 @@ const RATE_SEPARATOR = ' · '
  */
 
 /**
- * The catalog display suffix: the billing rate followed by the declared promo
- * badges (`限时免费`, `夜间折扣`), or undefined when the row carries neither.
- * The badge labels are the upstream's own spellings and the host seam has no
- * locale service, so non-Chinese UIs see them verbatim — accepted until the
- * picker grows a localized badge slot.
+ * The catalog display suffix: the billing rate, or undefined when the row
+ * carries none. Promo badges are NOT part of it — see {@link badgeFor}.
  */
 function displaySuffix(info: WorkBuddyModelInfo): string | undefined {
-  const parts = [
-    normalizeCredits(info.billing?.credits),
-    ...(info.billing?.badges ?? []),
-  ].filter((part): part is string => part !== undefined && part !== '')
-  return parts.length === 0 ? undefined : parts.join(' · ')
+  const rate = normalizeCredits(info.billing?.credits)
+  return rate === undefined || rate === '' ? undefined : rate
 }
 
-/** Append the catalog display suffix to one model's display name. */
+/**
+ * The `badge` slot for one model, spreadable into the info object.
+ *
+ * Kept as a spread-helper rather than inlined because `badge` is optional: the
+ * host omits the field for a model whose promotion has ended, and writing
+ * `badge: undefined` would still be a present key to any consumer that tests
+ * `'badge' in info` instead of reading the value.
+ */
+function badgeField(info: WorkBuddyModelInfo): { badge?: LlmModelBadge } {
+  const badge = badgeFor(info)
+  return badge === undefined ? {} : { badge }
+}
+
+/** Append the billing rate to one model's display name. */
 function withCatalogDisplay(name: string, info: WorkBuddyModelInfo): string {
   const suffix = displaySuffix(info)
   return suffix === undefined ? name : `${name}${RATE_SEPARATOR}${suffix}`
+}
+
+/**
+ * The hover caption for one model: what its promotion actually means.
+ *
+ * This rides `description` because that is the only free-form string the LLM
+ * seam carries that the picker does NOT print as body text (`ModelSelect`
+ * renders `name` and `badge`; `description` reaches the browser unused). That
+ * makes it the one channel a non-interactive label can put a tooltip on without
+ * a second network read.
+ *
+ * The text is built here rather than in the browser half because the promotion
+ * facts live on the catalog row, which the browser never sees: it only receives
+ * `name`, `description` and `badge` through this seam.
+ *
+ * Wording is deliberately language-neutral where it must be — the seam has no
+ * locale service, so a translated sentence here would freeze the UI language at
+ * Host startup. The hours, the zone and the multiplier read the same in every
+ * language; only the joining punctuation is fixed.
+ */
+function promotionCaption(info: WorkBuddyModelInfo): string | undefined {
+  // Re-derived at read time, never cached: `ModelSelect`'s label re-renders on
+  // its own schedule, and a caption frozen at fetch time would describe a
+  // window that has since opened or closed.
+  const detail = promotionDetailOf(info)
+  if (detail === undefined) return undefined
+  const parts: string[] = []
+  if (detail.window !== undefined && detail.window !== '') {
+    parts.push(detail.timezone === undefined || detail.timezone === ''
+      ? detail.window
+      : `${detail.window} ${detail.timezone}`)
+  }
+  if (detail.factor === 0) parts.push('free')
+  else if (detail.factor !== undefined) parts.push(`${Math.round((1 - detail.factor) * 100)}% off`)
+  if (detail.notRunningNow === true) parts.push('badge stands all day; the price drops only during these hours')
+  return parts.length === 0 ? undefined : parts.join(' · ')
+}
+
+/**
+ * The `description` slot for one model, spreadable into the info object.
+ *
+ * Omitted rather than written as `undefined` for the same reason as
+ * {@link badgeField}: a present-but-undefined key is not the same thing as an
+ * absent one to consumers that test for membership.
+ */
+function captionField(info: WorkBuddyModelInfo): { description?: string } {
+  const caption = promotionCaption(info)
+  return caption === undefined ? {} : { description: caption }
+}
+
+/**
+ * The promo badges as the host's own badge field, or undefined when the row
+ * carries none.
+ *
+ * `LlmModelBadge` holds ONE label, while a row can be tagged with several
+ * (`订阅优先` on the CN catalog sits beside the night-discount entries). The
+ * first one is used and the rest are left off rather than concatenated: the
+ * host renders the badge as a single pill, and joining two labels into one pill
+ * would read as a single promotion that does not exist. `success` is the tone
+ * every current label shares — all of them describe a benefit (`限时免费`,
+ * `夜间折扣`, `夜间免费`, `独家限免`, `订阅优先`) — and the seam carries no
+ * locale service, so the text is the upstream's own spelling, verbatim.
+ */
+function badgeFor(info: WorkBuddyModelInfo): LlmModelBadge | undefined {
+  const label = info.billing?.badges?.[0]
+  return label === undefined || label === '' ? undefined : { text: label, tone: 'success' }
 }
 
 /** Constructor dependencies. */
@@ -458,7 +532,7 @@ class WorkBuddyPiAiAdapter extends PiAiAdapter {
       if (hidden.has(model.id)) return []
       const info = this.infoFor(model.id)
       if (info === undefined) return [model]
-      return [{ ...model, name: withCatalogDisplay(model.name, info) }]
+      return [{ ...model, name: withCatalogDisplay(model.name, info), ...badgeField(info), ...captionField(info) }]
     })
   }
 

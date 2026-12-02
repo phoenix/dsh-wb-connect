@@ -33,6 +33,7 @@ import { WorkBuddyUpdateOverlay } from './WorkBuddyUpdateNotice.tsx'
 import { WorkBuddyUpdateStore } from './update-store.ts'
 import { WORKBUDDY_CONNECT_VERSION } from '../version.ts'
 import { WorkBuddyConfigPage } from './WorkBuddyConfigPage.tsx'
+import { MODEL_LABEL_PRIORITY, WorkBuddyModelLabel } from './WorkBuddyModelLabel.tsx'
 import { WorkBuddySettingsPage } from './WorkBuddySettingsPage.tsx'
 import { CARD_VARIANTS, WorkBuddyPluginCard } from './WorkBuddyPluginCard.tsx'
 import type { WorkBuddyPluginCardInjected } from './WorkBuddyPluginCard.tsx'
@@ -147,6 +148,67 @@ const CLIENT_CONTRIBUTION_FAILED = '[dsh-workbuddy-connect] client contribution 
 
 /** Disposer handed back when a deferred registration degraded: nothing to undo. */
 const NOOP_DISPOSER = (): void => {}
+
+/**
+ * Claim the composer's model-label cell, but ONLY while nobody else holds it.
+ *
+ * WHY THE CHECK. `conversation.input.model.label` is declared `single`: one
+ * cell for the whole picker. `SlotCore` renders the LOWEST `priority` among live
+ * entries and silently drops the rest, so any plugin that bids lower than
+ * {@link MODEL_LABEL_PRIORITY} keeps the cell and this registration is inert —
+ * correct, but the entry would still sit on the ledger, and a second plugin
+ * doing the same bookkeeping would race a `single` cell's "same priority throws"
+ * rule. Reading the live occupants first turns that into a clean "not for us".
+ *
+ * WHY IT MATTERS THAT THIS YIELDS. The cell is a takeover: whoever holds it
+ * must draw EVERY provider's label. Another connector on this machine already
+ * uses it to draw its own promo capsules, so competing for the cell would
+ * replace its work with ours. Bidding a high (losing) priority and standing
+ * down when occupied means WorkBuddy's hover caption appears only where it
+ * costs nobody anything.
+ *
+ * WHY THE RELEASE FIRST. `inject` callbacks re-run whenever the slot's
+ * declaration lifetime collapses and re-declares, so an unconditional
+ * registration double-claims the same `single` cell and throws. The previous
+ * entry is released before each attempt.
+ */
+function registerModelLabel(ctx: ClientContext): void {
+  const claimed = { dispose: undefined as (() => void) | undefined }
+  const release = (): void => {
+    const dispose = claimed.dispose
+    claimed.dispose = undefined
+    if (dispose === undefined) return
+    try {
+      dispose()
+    } catch {
+      // A throw here must not mask the reason the caller is releasing.
+    }
+  }
+  ctx.effect(() => {
+    const disposeInject = ctx.slots.inject('conversation.input.model.label', () => {
+      release()
+      // Read at claim time: the occupants of a `single` cell are the live
+      // registrations, whoever they belong to.
+      let occupied = false
+      try {
+        occupied = ctx.slots.entriesOfSlot('conversation.input.model.label').length > 0
+      } catch {
+        // An unreadable registry is not a reason to take someone's cell.
+        occupied = true
+      }
+      if (occupied) return NOOP_DISPOSER
+      claimed.dispose = guardClientContribution('model label', () => ctx.slots.register({
+        name: 'conversation.input.model.label',
+        priority: MODEL_LABEL_PRIORITY,
+      }, WorkBuddyModelLabel)) ?? undefined
+      return () => { release() }
+    })
+    return () => {
+      release()
+      disposeInject()
+    }
+  }, 'dsh-workbuddy-connect: model label')
+}
 
 /**
  * Run ONE browser-side contribution, degrading its failure to a `console.error`
@@ -307,5 +369,12 @@ export function apply(ctx: ClientContext): void {
         ))
       })
     })
+  })
+  // The model picker's label, which is where this plugin can put a hover
+  // caption on its promo chip. Registered LAST and only when the cell is free:
+  // see `registerModelLabel` — this slot is `single`, so joining it is a
+  // takeover, and another connector may already own it.
+  guardClientContribution('model label', () => {
+    registerModelLabel(ctx)
   })
 }
