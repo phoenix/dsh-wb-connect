@@ -1771,6 +1771,161 @@ export interface WorkBuddyPromotionDetail {
   notRunningNow?: true
 }
 
+/**
+ * A discount rule recovered from the upstream's own hover sentence.
+ *
+ * WHY THIS EXISTS. `ds-discount-daytime-badge-202608` names five DeepSeek ids
+ * and publishes a 24-hour `daily` window with NO `discount` object. Its real
+ * rule is prose: `周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折`.
+ * Read literally the entry is "always running, states no multiplier", so at
+ * 21:00 — squarely inside the offer — the plugin showed a grey badge beside a
+ * full price. The schedule cannot express "weekday peak hours", and the
+ * multiplier is never published as a number, so the sentence is the only
+ * source for either fact.
+ *
+ * READING PROSE IS A GUESS, so the reader is deliberately narrow: a rule is
+ * produced only when the sentence states BOTH peak clock windows AND a
+ * multiplier, and the discount is claimed only OUTSIDE those windows. Every
+ * ambiguity yields no rule at all, because the failure mode of guessing is
+ * advertising a price the user will not be charged — while the failure mode of
+ * declining is merely a grey badge that the tooltip already explains.
+ */
+interface WorkBuddyOffPeakRule {
+  /** Multiplier charged outside the peak windows, e.g. `0.5` for `5折`. */
+  factor: number
+  /** The PEAK windows, in the promotion's own zone, as wall-clock times. */
+  peak: readonly WorkBuddyPromotionWindow[]
+  /** The peak rule names weekdays, so a weekend is off-peak all day. */
+  weekdaysOnly?: true
+}
+
+/** Where the sentence stops describing the peak and starts describing the offer. */
+const OFF_PEAK_MARKER = /非\s*高\s*峰|非\s*繁\s*忙|低\s*谷|off[\s-]?peak/iu
+
+/**
+ * One `HH:mm–HH:mm` window, tolerant of the punctuation a human would write.
+ *
+ * Covers the en dash the feed uses, ASCII hyphen, em dash, tilde (both widths)
+ * and the Chinese `至`/`到`, plus full-width colons and stray spaces. Matching
+ * only real clock pairs (rather than pairing up bare numbers) is what keeps a
+ * sentence like `积分5折` from contributing a bogus window.
+ */
+const CLOCK_WINDOW = /(\d{1,2})\s*[:：]\s*(\d{2})\s*[-–—~～至到]\s*(\d{1,2})\s*[:：]\s*(\d{2})/gu
+
+/**
+ * A `5折`-style multiplier, in digits or Chinese numerals.
+ *
+ * The trailing `起` is excluded by the caller: `5折起` promises a floor, not a
+ * price, so it cannot be turned into a factor.
+ */
+const MULTIPLIER = /(\d{1,2}(?:\.\d+)?|[一二三四五六七八九])\s*折/gu
+
+/** Chinese digits, the only ones `折` is written with in practice. */
+const CHINESE_DIGITS: Readonly<Record<string, number>> = {
+  一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+}
+
+/** `周一`/`星期一`/`礼拜一` — a Mon-anchored range is what marks weekdays. */
+const WEEKDAY_ANCHOR = /(?:周|星期|礼拜)\s*[一1]|工作日/u
+
+/** An explicitly weekend-scoped rule, which this reader declines to interpret. */
+const WEEKEND_SCOPE = /(?:周|星期|礼拜)\s*[六日天6-7]|周末/u
+
+/**
+ * Read an off-peak rule out of one hover sentence.
+ *
+ * Only the text BEFORE the first off-peak marker is searched for peak windows:
+ * a sentence that spells its windows inside the discount clause
+ * (`非高峰 22:00–8:00 五折`) would otherwise be read backwards, marking the
+ * discounted hours as peak. Declining those is the safe answer.
+ *
+ * @param hover - the promotion's own copy, either language.
+ * @returns the rule, or undefined when the sentence does not state one.
+ */
+function offPeakRuleOf(hover: WorkBuddyPromotionHover | undefined): WorkBuddyOffPeakRule | undefined {
+  // Chinese copy is the one that carries the rule; English prose is not
+  // interpreted, because the two are not translations of each other here.
+  const sentence = hover?.textZh
+  if (sentence === undefined || sentence === '') return undefined
+  const marker = sentence.search(OFF_PEAK_MARKER)
+  const peakClause = marker === -1 ? sentence : sentence.slice(0, marker)
+  // A weekend-scoped peak rule is a shape this reader does not understand, and
+  // reading it as weekdays would light the discount on the wrong days.
+  if (WEEKEND_SCOPE.test(peakClause)) return undefined
+  const peak: WorkBuddyPromotionWindow[] = []
+  for (const match of peakClause.matchAll(CLOCK_WINDOW)) {
+    const start = `${match[1]!.padStart(2, '0')}:${match[2]!}`
+    const end = `${match[3]!.padStart(2, '0')}:${match[4]!}`
+    if (minutesOfClock(start) === undefined || minutesOfClock(end) === undefined) continue
+    peak.push({ start, end })
+  }
+  // No stated peak hours means no rule: "always discounted" is not something a
+  // 24-hour window plus prose can establish.
+  if (peak.length === 0) return undefined
+  const factor = multiplierOfSentence(sentence)
+  if (factor === undefined) return undefined
+  return {
+    factor,
+    peak,
+    ...WEEKDAY_ANCHOR.test(peakClause) ? { weekdaysOnly: true as const } : {},
+  }
+}
+
+/**
+ * The multiplier a sentence promises, or undefined when it promises no single
+ * price.
+ *
+ * `5折起` is rejected outright — it is a floor, and scaling by it would
+ * understate what the user pays. Values outside `(0, 10)` are rejected too:
+ * `10折` is full price and `15折` is not a discount at all, so neither is a
+ * factor this plugin should apply.
+ */
+function multiplierOfSentence(sentence: string): number | undefined {
+  for (const match of sentence.matchAll(MULTIPLIER)) {
+    const raw = match[1]!
+    const digits = CHINESE_DIGITS[raw] ?? Number(raw)
+    if (!Number.isFinite(digits) || digits <= 0 || digits >= 10) continue
+    // `起` immediately after the 折 turns a price into a floor.
+    const after = sentence.slice(match.index + match[0].length).trimStart()
+    if (after.startsWith('起')) continue
+    return Number((digits / 10).toFixed(2))
+  }
+  return undefined
+}
+
+/** Whether `nowMs` is Monday–Friday in `timeZone`. */
+function isWeekdayAt(nowMs: number, timeZone: string | undefined): boolean {
+  try {
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone ?? 'UTC',
+      weekday: 'short',
+    }).format(new Date(nowMs))
+    return weekday !== 'Sat' && weekday !== 'Sun'
+  } catch {
+    // An unusable zone cannot place the rule, and a discount that cannot be
+    // placed must not be claimed.
+    return false
+  }
+}
+
+/**
+ * Whether a hover-derived rule is charging its discount at `nowMs`.
+ *
+ * The rule describes PEAK hours, so the discount applies outside them: a
+ * weekend is off-peak all day when the rule names weekdays, and any weekday
+ * instant outside every stated window is off-peak too. The gap between two
+ * published windows (`12:00–14:00`) is off-peak by the same reading — the
+ * sentence says peak is 09–12 and 14–18, and nothing else.
+ */
+function offPeakRuleCharges(
+  rule: WorkBuddyOffPeakRule,
+  timeZone: string | undefined,
+  nowMs: number,
+): boolean {
+  if (rule.weekdaysOnly === true && !isWeekdayAt(nowMs, timeZone)) return true
+  return !withinDailyWindows(rule.peak, zonedMinutes(nowMs, timeZone))
+}
+
 /** `'HH:mm'` → minutes since midnight, or undefined for anything unrecognized. */
 function minutesOfClock(value: unknown): number | undefined {
   if (typeof value !== 'string') return undefined
@@ -2018,6 +2173,38 @@ function promotionStandsAt(promotion: WorkBuddyPromotion, nowMs: number): boolea
 }
 
 /**
+ * The discount one promotion is CHARGING at `nowMs`, or undefined.
+ *
+ * Two sources, in order of authority. An entry that publishes a `factor` is
+ * taken at its word and gated only by its own schedule. An entry that publishes
+ * no factor but states a rule in prose is read by {@link offPeakRuleOf} — and
+ * that rule must itself be in force, so a 23:00–7:50 night entry is not made
+ * live at noon by the copy it happens to carry.
+ *
+ * A factor of exactly `1` is no discount: it multiplies the price by one, so
+ * claiming it would turn a plain rate green for nothing.
+ */
+function chargingDiscountOf(
+  promotion: WorkBuddyPromotion,
+  nowMs: number,
+): { promotion: WorkBuddyPromotion; factor: number } | undefined {
+  if (!promotionRunsAt(promotion, nowMs)) return undefined
+  if (promotion.factor !== undefined) {
+    return promotion.factor === 1 ? undefined : { promotion, factor: promotion.factor }
+  }
+  const rule = offPeakRuleOf(promotion.hover)
+  if (rule === undefined) return undefined
+  if (!offPeakRuleCharges(rule, promotion.timezone, nowMs)) return undefined
+  return { promotion, factor: rule.factor }
+}
+
+/** Whether a promotion states a price change at all, by either source. */
+function statesDiscount(promotion: WorkBuddyPromotion): boolean {
+  if (promotion.factor !== undefined) return promotion.factor !== 1
+  return offPeakRuleOf(promotion.hover) !== undefined
+}
+
+/**
  * Whether a discount is actually CHARGING for this model at `nowMs`.
  *
  * Distinct from "the promotion is running": the CN feed pairs a night entry
@@ -2033,10 +2220,7 @@ function promotionStandsAt(promotion: WorkBuddyPromotion, nowMs: number): boolea
 export function promotionDiscountsNow(model: WorkBuddyUpstreamModel, now = Date.now()): boolean {
   const promotions = model.promotions
   if (promotions === undefined || promotions.length === 0) return false
-  return promotions.some(candidate =>
-    candidate.factor !== undefined
-    && candidate.factor !== 1
-    && promotionRunsAt(candidate, now))
+  return promotions.some(candidate => chargingDiscountOf(candidate, now) !== undefined)
 }
 
 /**
@@ -2083,10 +2267,7 @@ export function promotionBadgeTone(model: WorkBuddyUpstreamModel, now = Date.now
   const standing = promotions.some(candidate =>
     !promotionIsTimeBound(candidate) && withinLifetime(candidate, now))
   if (standing) return 'success'
-  return promotions.some(candidate =>
-    candidate.factor !== undefined
-    && candidate.factor !== 1
-    && promotionRunsAt(candidate, now))
+  return promotions.some(candidate => chargingDiscountOf(candidate, now) !== undefined)
     ? 'success'
     : 'neutral'
 }
@@ -2120,9 +2301,12 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
   const badgePromotion = byPriority.find(candidate => promotionRunsAt(candidate, now))
     ?? byPriority.find(candidate => promotionStandsAt(candidate, now))
   // The PRICE: only a RUNNING promotion that states a factor may move it. A
-  // standing badge outside its hours must not discount anything.
-  const pricePromotion = byPriority.find(candidate =>
-    candidate.factor !== undefined && promotionRunsAt(candidate, now))
+  // standing badge outside its hours must not discount anything. The factor may
+  // come from the entry's own `discount` object or from a rule its hover copy
+  // states (see {@link offPeakRuleOf}); either way the entry has to be in force.
+  const pricePromotion = byPriority
+    .map(candidate => chargingDiscountOf(candidate, now))
+    .find(charged => charged !== undefined)
   if (badgePromotion === undefined && pricePromotion === undefined) {
     // This row arrives with promotions attached, but none is in force now. The
     // catalog is cached for the process's life, so the rate baked into the row
@@ -2143,7 +2327,7 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
     // exactly 1 is likewise no claim (it multiplies by one).
     const derivedFromPromotion = model.billing?.free === true
       || (model.billing?.badges?.length ?? 0) > 0
-      || model.promotions.some(candidate => candidate.factor !== undefined && candidate.factor !== 1)
+      || model.promotions.some(statesDiscount)
     if (!derivedFromPromotion) return model
     return {
       ...model,
@@ -2155,14 +2339,18 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
   }
   // A label-only promotion (no readable discount, or one that is not running)
   // still lights the badge — it just leaves the price alone.
-  const promotion = pricePromotion ?? badgePromotion!
+  const promotion = pricePromotion?.promotion ?? badgePromotion!
   const badges = badgePromotion === undefined || badgePromotion.label === ''
     ? model.billing?.badges ?? []
     : [
         ...(model.billing?.badges ?? []),
         ...(model.billing?.badges ?? []).includes(badgePromotion.label) ? [] : [badgePromotion.label],
       ]
-  if (promotion.factor === undefined) {
+  // The factor is taken from the CHARGING entry, never from the badge's entry:
+  // a badge that stands outside its hours is a label, and scaling by its
+  // multiplier was how a closed window still moved the price.
+  const factor = pricePromotion?.factor
+  if (factor === undefined) {
     return badges === model.billing?.badges
       ? model
       : { ...model, billing: { ...model.billing, free: model.billing?.free === true, badges } }
@@ -2172,8 +2360,8 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
   // A replacement to zero is meaningful even when the base rate is unknown (the
   // App document's Auto row carries an empty rate string); any other multiplier
   // needs a number to scale, so it is skipped rather than invented.
-  if (promotion.factor !== 0 && !Number.isFinite(original)) return model
-  const value = promotion.factor === 0 ? 0 : original * promotion.factor
+  if (factor !== 0 && !Number.isFinite(original)) return model
+  const value = factor === 0 ? 0 : original * factor
   return {
     ...model,
     billing: {
@@ -2221,19 +2409,34 @@ export function promotionDetailOf(model: WorkBuddyUpstreamModel, now = Date.now(
   //    inside its own window.
   // 3. Failing both, the standing badge is label-only: report its hours and say
   //    plainly that no discount is running.
-  const charged = byPriority.find(candidate => candidate.factor !== undefined && promotionRunsAt(candidate, now))
-  const offered = charged ?? byPriority.find(candidate =>
-    candidate.factor !== undefined && withinLifetime(candidate, now) && candidate.dailyUnusable !== true)
+  //
+  // A prose-stated rule counts as "stated": `ds-discount-daytime-badge-202608`
+  // publishes no `factor`, so without this the tooltip would report a 24-hour
+  // window and no multiplier while the card showed a discounted price.
+  const charged = byPriority
+    .map(candidate => chargingDiscountOf(candidate, now))
+    .find(entry => entry !== undefined)
+  const offered = charged?.promotion ?? byPriority.find(candidate =>
+    statesDiscount(candidate) && withinLifetime(candidate, now) && candidate.dailyUnusable !== true)
   const badge = offered ?? byPriority.find(candidate => promotionRunsAt(candidate, now))
     ?? byPriority.find(candidate => promotionStandsAt(candidate, now))
   if (badge === undefined) return undefined
-  const windows = badge.dailyUnusable === true ? undefined : badge.daily
+  // The factor reported is the one that is CHARGING, or — outside its hours —
+  // the one the entry states, so the tooltip can say "half price, not now".
+  const factor = charged?.factor
+    ?? badge.factor
+    ?? offPeakRuleOf(badge.hover)?.factor
+  // The hours reported are the ones that RULE the discount: a prose rule states
+  // peak hours rather than the discounted ones, so its own peak list is what the
+  // reader needs — reporting the entry's 24-hour window said nothing at all.
+  const proseRule = badge.factor === undefined ? offPeakRuleOf(badge.hover) : undefined
+  const windows = badge.dailyUnusable === true ? undefined : proseRule?.peak ?? badge.daily
   const window = windows?.map(entry => `${entry.start}–${entry.end}`).join(', ')
   return {
     label: badge.label,
     ...window === undefined || window === '' ? {} : { window },
     ...badge.timezone === undefined ? {} : { timezone: badge.timezone },
-    ...badge.factor === undefined ? {} : { factor: badge.factor },
+    ...factor === undefined ? {} : { factor },
     // The upstream's own sentence, ahead of every derived field, because it is
     // the only one that can state a rule the schedule cannot express (weekday
     // peak hours under a 24-hour window). Surfaces prefer it when present.

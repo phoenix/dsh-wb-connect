@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkBuddyCredentialStore, desktopAuthCandidatesFor, parseWorkBuddyAuth } from '../src/auth.ts'
 import { FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, WorkBuddyCatalog } from '../src/catalog.ts'
 import { AI_VARIANT, CN_VARIANT, variantFor, WORKBUDDY_VARIANTS } from '../src/variants.ts'
-import { modelWithCurrentPromotion, parseModelCatalog, prepareInternationalChatBody, promotionDetailOf, WorkBuddyUpstreamClient } from '../src/upstream.ts'
+import { modelWithCurrentPromotion, parseModelCatalog, prepareInternationalChatBody, promotionBadgeTone, promotionDetailOf, WorkBuddyUpstreamClient } from '../src/upstream.ts'
 
 /**
  * The two-variant contract. Both products share one auth directory and repeat
@@ -783,6 +783,135 @@ describe('CN promotion shapes', () => {
       }
       expect(promotionDetailOf(model([ended]), noonShanghai)).toBeUndefined()
     })
+  })
+})
+
+/**
+ * Promotions whose real rule lives ONLY in the upstream's hover sentence.
+ *
+ * `ds-discount-daytime-badge-202608` names `deepseek-v4.1-flash` and
+ * `deepseek-v4-pro` with a plain 24-hour `daily` window and NO `discount`
+ * object, so the schedule says "always" and the entry states no multiplier.
+ * The rule it does publish is prose: weekdays 09:00–12:00 and 14:00–18:00 are
+ * peak full price, and everything else is half price. Read literally, the
+ * plugin therefore showed a grey badge beside a full price at 21:00 — which is
+ * exactly the hour the offer is live.
+ *
+ * The reading below is deliberately CONSERVATIVE: a rule is only derived when
+ * the sentence states both the peak hours and the multiplier, and the discount
+ * is only claimed OUTSIDE those hours. Anything ambiguous yields no rule at
+ * all, because the failure mode of guessing is advertising a price the user
+ * will not be charged.
+ */
+describe('hover-derived off-peak rules', () => {
+  /** The live sentence, verbatim from `/v3/config`. */
+  const PEAK_SENTENCE = '周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折'
+
+  /** Wednesday 2026-12-02, so weekday-sensitive cases have a fixed anchor. */
+  const wedPeak = Date.parse('2026-12-02T10:00:00+08:00')
+  const wedOffPeak = Date.parse('2026-12-02T21:00:00+08:00')
+  const wedLunchGap = Date.parse('2026-12-02T13:00:00+08:00')
+  const satMorning = Date.parse('2026-12-05T10:00:00+08:00')
+
+  const deepseek = (hover: string, credits = 'x0.80') => ({
+    id: 'deepseek-v4.1-flash',
+    name: 'DeepSeek-V4.1-Flash',
+    contextWindow: 1000,
+    maxTokens: 100,
+    supportsImages: true,
+    billing: { credits, free: false, badges: ['夜间折扣'] },
+    promotions: [{
+      label: '夜间折扣',
+      daily: [{ start: '0:00', end: '23:59' }],
+      timezone: 'Asia/Shanghai',
+      priority: 50,
+      hover: { textZh: hover },
+    }] as never,
+  })
+
+  it('discounts the price outside the published peak hours', () => {
+    const resolved = modelWithCurrentPromotion(deepseek(PEAK_SENTENCE), wedOffPeak)
+    expect(resolved.billing?.credits).toBe('x0.40')
+    expect(promotionBadgeTone(deepseek(PEAK_SENTENCE), wedOffPeak)).toBe('success')
+  })
+
+  it('charges the full price inside the published peak hours', () => {
+    const resolved = modelWithCurrentPromotion(deepseek(PEAK_SENTENCE), wedPeak)
+    expect(resolved.billing?.credits).toBe('x0.80')
+    expect(promotionBadgeTone(deepseek(PEAK_SENTENCE), wedPeak)).toBe('neutral')
+  })
+
+  it('treats the gap between two peak windows as off-peak', () => {
+    // 12:00–14:00 sits between the two published ranges and is not peak.
+    expect(modelWithCurrentPromotion(deepseek(PEAK_SENTENCE), wedLunchGap).billing?.credits).toBe('x0.40')
+  })
+
+  it('treats the weekend as off-peak when the rule names weekdays', () => {
+    expect(modelWithCurrentPromotion(deepseek(PEAK_SENTENCE), satMorning).billing?.credits).toBe('x0.40')
+    expect(promotionBadgeTone(deepseek(PEAK_SENTENCE), satMorning)).toBe('success')
+  })
+
+  // The sentence is prose the upstream may rewrite at any time, so the reader
+  // has to survive the spellings a human would actually write.
+  it.each([
+    ['工作日 instead of a weekday range', '工作日 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折'],
+    ['a hyphen instead of an en dash', '周一至周五 09:00-12:00、14:00-18:00 属高峰原价，非高峰期积分5折'],
+    ['a tilde instead of a dash', '周一至周五 09:00～12:00、14:00～18:00 属高峰原价，非高峰期积分5折'],
+    ['a comma instead of the ideographic separator', '周一至周五 09:00–12:00, 14:00–18:00 属高峰原价，非高峰期积分5折'],
+    ['full-width colon in the clock times', '周一至周五 09：00–12：00、14：00–18：00 属高峰原价，非高峰期积分5折'],
+    ['a Chinese numeral for the multiplier', '周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分五折'],
+    ['a space before the multiplier', '周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分 5 折'],
+    ['the range spelled 到', '周一到周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折'],
+    ['a bare 周五 without the 周 prefix on the end', '周一至五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折'],
+  ])('reads %s', (_label, sentence) => {
+    expect(modelWithCurrentPromotion(deepseek(sentence), wedOffPeak).billing?.credits).toBe('x0.40')
+    expect(modelWithCurrentPromotion(deepseek(sentence), wedPeak).billing?.credits).toBe('x0.80')
+  })
+
+  // The conservative half: no rule is better than a wrong price.
+  it.each([
+    ['no multiplier at all', '周一至周五 09:00–12:00、14:00–18:00 属高峰原价'],
+    ['a "from" multiplier that only guarantees a minimum', '周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折起'],
+    ['peak hours with no clock times', '工作日属高峰原价，非高峰期积分5折'],
+    ['a discount with no peak statement', '非高峰期积分5折'],
+    ['an out-of-range multiplier', '周一至周五 09:00–12:00 属高峰原价，非高峰期积分15折'],
+  ])('derives no rule from %s', (_label, sentence) => {
+    // The badge still stands (the entry names the model), the price does not move.
+    expect(modelWithCurrentPromotion(deepseek(sentence), wedOffPeak).billing?.credits).toBe('x0.80')
+    expect(promotionBadgeTone(deepseek(sentence), wedOffPeak)).toBe('neutral')
+  })
+
+  it('reports the derived rule to a tooltip', () => {
+    const detail = promotionDetailOf(deepseek(PEAK_SENTENCE), wedOffPeak)
+    expect(detail?.factor).toBe(0.5)
+    expect(detail?.notRunningNow).toBeUndefined()
+    // Inside the peak hours the same entry reports no live discount.
+    expect(promotionDetailOf(deepseek(PEAK_SENTENCE), wedPeak)?.notRunningNow).toBe(true)
+  })
+
+  it('prefers an explicit discount over the prose when both are published', () => {
+    // `glm-52-night-discount-202607` states `factor: 0.5` outright; its hover
+    // copy must not be re-read as a second, competing rule.
+    const explicit = {
+      id: 'glm-5.2',
+      name: 'GLM-5.2',
+      contextWindow: 1000,
+      maxTokens: 100,
+      supportsImages: true,
+      billing: { credits: 'x0.80', free: false, badges: ['夜间折扣'] },
+      promotions: [{
+        label: '夜间折扣',
+        factor: 0.5,
+        daily: [{ start: '23:00', end: '7:50' }],
+        timezone: 'Asia/Shanghai',
+        priority: 100,
+        hover: { textZh: PEAK_SENTENCE },
+      }] as never,
+    }
+    // 21:00 is outside the night window, so the stated factor must not apply —
+    // and the prose must not rescue it into a discount either.
+    expect(modelWithCurrentPromotion(explicit, wedOffPeak).billing?.credits).toBe('x0.80')
+    expect(promotionBadgeTone(explicit, wedOffPeak)).toBe('neutral')
   })
 })
 
