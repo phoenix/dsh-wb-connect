@@ -11,7 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyUpstreamClient } from './upstream.ts'
-import { normalizeCredits, promotionDetailOf } from './upstream.ts'
+import { normalizeCredits, promotionBadgeTone, promotionDetailOf } from './upstream.ts'
 import type { WorkBuddyModelInfo } from './catalog.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { WORKBUDDY_STATUS_PATH } from './status-paths.ts'
@@ -152,6 +152,10 @@ export async function workBuddyWebStatus(
         ...detail.timezone === undefined ? {} : { timezone: detail.timezone },
         ...detail.factor === undefined ? {} : { factor: detail.factor },
         ...detail.hover === undefined ? {} : { hover: detail.hover },
+        // Decided HERE, not in each renderer: the picker's pill and the card's
+        // chip are the same badge, and the one time this was derived twice the
+        // two surfaces ended up disagreeing about colour.
+        tone: promotionBadgeTone(model),
         ...detail.notRunningNow === undefined ? {} : { notRunningNow: detail.notRunningNow },
       }
       return {

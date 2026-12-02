@@ -216,6 +216,17 @@ export interface WorkBuddyWebPromotion {
    */
   hover?: { textZh?: string, textEn?: string }
   /**
+   * The pill's tone, decided by the Host and carried here so both surfaces agree.
+   *
+   * `success` — in force right now: either a standing benefit with no window at
+   * all (`订阅优先`), or a discount that is charging at this moment.
+   * `neutral` — time-bound and outside its window, or stating no discount at all.
+   *
+   * Resolved in one place because the card and the picker draw the same badge;
+   * deriving it twice is how they drifted apart before.
+   */
+  tone?: 'success' | 'neutral'
+  /**
    * The badge stands but the discount is not running right now: the price on
    * screen is the full one. Stated explicitly because a night badge beside a
    * full price is exactly the pairing that used to look like a bug.

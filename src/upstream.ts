@@ -2040,6 +2040,58 @@ export function promotionDiscountsNow(model: WorkBuddyUpstreamModel, now = Date.
 }
 
 /**
+ * Whether one promotion is bound to a clock at all.
+ *
+ * A promotion is TIME-BOUND when the upstream gave it hours or a lifetime; it is
+ * STANDING when it has neither. The distinction is the whole answer to "should
+ * this badge dim when its window is closed": a standing benefit has no window to
+ * be outside of.
+ *
+ * `订阅优先` is the standing case on the CN feed — it is a subscriber perk
+ * ("资源紧张，订阅用户优先开放"), publishes no `daily`, no `validFrom/validUntil`
+ * and no `factor`, and is unconditional for as long as the tier exists. Dimming
+ * it at 13:35 claimed the perk had lapsed, which it never had.
+ */
+function promotionIsTimeBound(promotion: WorkBuddyPromotion): boolean {
+  // Unreadable hours were still PUBLISHED as hours, so the entry is time-bound
+  // and cannot be vouched for: never treat a parse failure as "always on".
+  if (promotion.dailyUnusable === true) return true
+  if (promotion.daily !== undefined && promotion.daily.length > 0) return true
+  return promotion.start !== undefined || promotion.end !== undefined
+}
+
+/**
+ * The tone the model's promo pill should carry at `nowMs`.
+ *
+ * Three cases, in order of how much the answer depends on the clock:
+ *
+ * 1. A STANDING promotion (no hours, no lifetime) is in force unconditionally →
+ *    `success`. This is `订阅优先`, and it is why a promotion need not state a
+ *    discount to be green: the badge describes a right the user holds, not a
+ *    price that fluctuates.
+ * 2. A time-bound entry is charging a discount right now → `success`. The price
+ *    on screen really is the reduced one.
+ * 3. Anything else is time-bound and outside its window, or states no discount
+ *    at all → `neutral`. The badge stands, the price does not move.
+ *
+ * Used by the adapter to colour the picker's pill, which cannot carry a tooltip
+ * on this host, so its colour is the only channel that says "this applies now".
+ */
+export function promotionBadgeTone(model: WorkBuddyUpstreamModel, now = Date.now()): 'success' | 'neutral' {
+  const promotions = model.promotions
+  if (promotions === undefined || promotions.length === 0) return 'neutral'
+  const standing = promotions.some(candidate =>
+    !promotionIsTimeBound(candidate) && withinLifetime(candidate, now))
+  if (standing) return 'success'
+  return promotions.some(candidate =>
+    candidate.factor !== undefined
+    && candidate.factor !== 1
+    && promotionRunsAt(candidate, now))
+    ? 'success'
+    : 'neutral'
+}
+
+/**
  * Re-evaluate a model's promotion against the current time.
  *
  * Promotions are time-boxed, and the catalog they arrive in is cached for the

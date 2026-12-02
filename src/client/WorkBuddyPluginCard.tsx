@@ -283,16 +283,15 @@ const modelBadgeChipIdleStyle: CSSProperties = {
 }
 
 /**
- * A row's promo chip style: green only while a discount is actually charging.
+ * A row's promo chip style, from the tone the Host decided.
  *
- * `promotionDispatching` is the browser's reading of the status document's
- * `promotion.factor` + `notRunningNow`, which the host re-derives per read — so
- * this follows the clock without the card polling anything.
+ * The Host resolves it because the picker's pill and this chip are the same
+ * badge, and deriving the colour in two places is exactly how they drifted
+ * apart. Green means "in force right now" — which includes a standing benefit
+ * with no window at all (`订阅优先`), not only a discount that is charging.
  */
 function badgeChipStyle(promotion: WorkBuddyWebModelBadge['promotion']): CSSProperties {
-  return promotion !== undefined && promotion.factor !== undefined && promotion.notRunningNow !== true
-    ? modelBadgeChipStyle
-    : modelBadgeChipIdleStyle
+  return promotion?.tone === 'success' ? modelBadgeChipStyle : modelBadgeChipIdleStyle
 }
 
 /**

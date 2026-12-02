@@ -328,6 +328,40 @@ describe('catalog decoration: rate on the name, promo badge on the badge field',
     expect(model?.badge).toEqual({ text: '夜间折扣', tone: 'neutral' })
   })
 
+  it('keeps a standing subscriber benefit green at any hour', async () => {
+    // `订阅优先` is a perk, not a price: no `daily`, no `validFrom`/`validUntil`,
+    // no `factor`. Dimming it claimed the right had lapsed, which it never does
+    // — so the clock must not enter the decision at all.
+    const catalog = new WorkBuddyCatalog([{
+      id: 'glm-5.3',
+      name: 'GLM-5.3',
+      contextWindow: 1_000,
+      maxTokens: 32_000,
+      supportsImages: false,
+      billing: { credits: 'x0.69', free: false, badges: ['订阅优先'] },
+      promotions: [{
+        label: '订阅优先',
+        priority: 100,
+        hover: { textZh: '资源紧张，订阅用户优先开放，如遇排队可切换模型继续使用' },
+      }],
+    }])
+    const { adapter } = createWorkBuddyAdapter({
+      catalog,
+      store: {} as WorkBuddyCredentialStore,
+      shim: {
+        ready: Promise.resolve(),
+        baseUrl: () => 'http://127.0.0.1:1',
+        token: () => 'test-token',
+        close: async () => {},
+      } as WorkBuddyShim,
+    })
+    const model = (await adapter.listModels(WORKBUDDY_PROVIDER)).find(entry => entry.id === 'glm-5.3')
+    expect(model?.badge).toEqual({ text: '订阅优先', tone: 'success' })
+    // The price is untouched: a perk is not a discount, so it must not scale the
+    // rate — only the colour reflects that it applies.
+    expect(model?.name).toBe('GLM-5.3 · x0.69')
+  })
+
   it('omits both fields for a row with no promotion at all', async () => {
     const catalog = new WorkBuddyCatalog([{
       id: 'plain', name: 'Plain', contextWindow: 1_000, maxTokens: 32_000,

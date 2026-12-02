@@ -18,7 +18,7 @@ import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import type { WorkBuddyProbeRecord } from './probe-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { normalizeCredits, promotionDetailOf, promotionDiscountsNow, type WorkBuddyRegion } from './upstream.ts'
+import { normalizeCredits, promotionBadgeTone, promotionDetailOf, type WorkBuddyRegion } from './upstream.ts'
 
 /** Provider route this bundle owns. */
 export const WORKBUDDY_PROVIDER = 'workbuddy'
@@ -254,7 +254,7 @@ function captionField(info: WorkBuddyModelInfo): { description?: string } {
 function badgeFor(info: WorkBuddyModelInfo): LlmModelBadge | undefined {
   const label = info.billing?.badges?.[0]
   if (label === undefined || label === '') return undefined
-  return { text: label, tone: promotionDiscountsNow(info) ? 'success' : 'neutral' }
+  return { text: label, tone: promotionBadgeTone(info) }
 }
 
 /** Constructor dependencies. */
