@@ -26,9 +26,16 @@ import {
 } from './journal.ts'
 import type { MemoryLogger } from './plugin.ts'
 import type { HotStore } from './hot-store.ts'
+import { densityRules } from './wording.ts'
 
-/** Scope names the model may pass, mapped onto the hot store's scopes. */
-const SCOPE_VALUES = ['user', 'project', 'cold'] as const
+/**
+ * Scope names the model may pass, mapped onto the hot store's scopes.
+ *
+ * `brain` covers distilled knowledge: decisions, troubleshooting conclusions,
+ * outcomes. It is named for what it holds rather than for a cache tier — these
+ * facts outlive the session, they are not a colder copy of it.
+ */
+const SCOPE_VALUES = ['user', 'project', 'brain'] as const
 
 /** Scope literal accepted from the model. */
 type ToolScope = (typeof SCOPE_VALUES)[number]
@@ -39,8 +46,8 @@ const OPERATION_VALUES = ['add', 'patch', 'invalidate'] as const
 /** Operation literal accepted from the model. */
 type ToolOperation = (typeof OPERATION_VALUES)[number]
 
-/** One cold-memory hit, as this plugin reports it. */
-export interface ColdMemoryHit {
+/** One brain-memory hit, as this plugin reports it. */
+export interface BrainMemoryHit {
   readonly text: string
   readonly kind?: string
   readonly project?: string
@@ -48,14 +55,13 @@ export interface ColdMemoryHit {
   readonly observedAt?: string
 }
 
-/** The cold-memory port. Absent when Hindsight is not configured. */
-export interface ColdMemoryPort {
+/** The brain-memory port. Absent when Hindsight is not configured. */
+export interface BrainMemoryPort {
   recall(input: {
     query: string
-    includeOtherProjects?: boolean
     budget: 'mid'
     maxTokens: number
-  }): Promise<readonly ColdMemoryHit[]>
+  }): Promise<readonly BrainMemoryHit[]>
   retain(input: {
     text: string
     scope: ToolScope
@@ -83,7 +89,7 @@ export interface HistoryPort {
 export interface ToolDeps {
   readonly store: HotStore
   readonly logger: MemoryLogger
-  readonly cold?: ColdMemoryPort | undefined
+  readonly brain?: BrainMemoryPort | undefined
   readonly history?: HistoryPort | undefined
   /** The project root, which both scopes the journal and names it. Absent outside a project. */
   readonly projectRoot?: string | undefined
@@ -102,10 +108,10 @@ interface UpdateOutput {
 /**
  * Map a tool scope onto a hot store scope.
  * @param scope - the model-facing scope.
- * @returns the hot store scope, or undefined for cold memory.
+ * @returns the hot store scope, or undefined for brain memory.
  */
 function hotScopeOf(scope: ToolScope): MemoryScope | undefined {
-  return scope === 'cold' ? undefined : scope
+  return scope === 'brain' ? undefined : scope
 }
 
 /**
@@ -166,10 +172,17 @@ export function memoryUpdateTool(deps: ToolDeps) {
     description: [
       '新增、纠正或忘记一条长期记忆。用户明确说“记住/以后都这样/改成/忘掉”时使用。',
       'scope=user 用于跨项目的稳定偏好，以及只在本机成立的环境事实（在条目里写明是哪台机器）；',
-      'scope=project 用于当前项目的长期约定；scope=cold 用于历史事件、排障结论、成果等需要语义检索的内容。',
+      'scope=project 用于当前项目的长期约定；scope=brain 用于排障结论、决策理由、关键成果等值得长期沉淀的知识。',
       '只在本项目用到的环境变量、只对本机生效的路径，都写进 project 或 user 并在文本里说清适用范围。',
       '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。',
       '当前项目或当前文件能直接查到的内容不要写入。',
+      // The hot store refuses an over-limit batch, so the budget has to be
+      // visible at composition time. The compression rules themselves stay in
+      // the `memory_journal` description; repeating them here would ship the
+      // same paragraph twice on every step.
+      'user 上限 2200、project 上限 4000 字符（按字符不按字节），超了整批写入被拒，不会部分写入：',
+      '一接近上限就先压缩或 invalidate 旧条目，用 add 硬塞只会让这次写入作废。',
+      '写记忆同样守 memory_journal 里的省字数规则；项目名、路径前缀这类文件位置已经说明的上下文不必重复。',
     ].join(''),
     parameters: {
       operation: { type: 'string', enum: OPERATION_VALUES, required: true, description: 'add 新增、patch 纠正、invalidate 忘记' },
@@ -177,8 +190,12 @@ export function memoryUpdateTool(deps: ToolDeps) {
       section: { type: 'string', required: true, description: '章节名，例如 用户偏好、项目约定、排障结论' },
       text: { type: 'string', description: '要写入或替换成的内容' },
       match: { type: 'string', description: 'patch/invalidate 时用于定位已有条目的原文或唯一前缀' },
-      kind: { type: 'string', description: '冷记忆类型，例如 decision、lesson、outcome' },
-      evidence: { type: 'string', description: '冷记忆的简要依据' },
+      kind: { type: 'string', description: '知识类型，例如 decision、lesson、outcome' },
+      evidence: { type: 'string', description: '简要依据' },
+      machine: {
+        type: 'string',
+        description: '仅当这条事实只对某台机器成立时填机器名（如 家里机/公司机）；通用知识不要填',
+      },
     },
     output: {
       schema: {
@@ -198,25 +215,26 @@ export function memoryUpdateTool(deps: ToolDeps) {
     async execute(args) {
       const scope = args.scope as ToolScope
       const operation = args.operation as ToolOperation
-      if (scope === 'cold') {
-        if (deps.cold === undefined) {
+      if (scope === 'brain') {
+        if (deps.brain === undefined) {
           return {
             scope,
             status: 'rejected',
-            detail: '冷记忆未启用：未配置 Hindsight。本次没有写入远端，请在配置后重试。',
+            detail: '知识库未启用：未配置 Hindsight。本次没有写入远端，请在配置后重试。',
           } satisfies UpdateOutput
         }
         if (operation === 'invalidate') {
           return {
             scope,
             status: 'rejected',
-            detail: '冷记忆不支持按原文直接忘记；请在 Hindsight 侧管理该条目。',
+            detail: '知识库不支持按原文直接忘记；请在 Hindsight 侧管理该条目。',
           } satisfies UpdateOutput
         }
-        const outcome = await deps.cold.retain({
+        const outcome = await deps.brain.retain({
           text: args.text ?? '',
           scope,
           kind: args.kind ?? 'note',
+          ...(args.machine === undefined ? {} : { machine: args.machine }),
           ...(args.evidence === undefined ? {} : { evidence: args.evidence }),
         })
         return {
@@ -244,14 +262,13 @@ export function memoryRecallTool(deps: ToolDeps) {
   return defineTool({
     name: 'memory_recall',
     description: [
-      '检索已沉淀的冷记忆（决策、排障结论、成果）。',
+      '检索知识库里已沉淀的内容（决策、排障结论、成果）。',
       '用户问“以前怎么定的/之前遇到类似问题怎么办”时使用；当前代码和文件能回答的问题不要用它。',
-      '默认只查当前项目和当前机器；需要跨项目时显式开启。',
+      '覆盖整个记忆 bank，不按项目或机器过滤；带上机器名的事实要先核对当前机器。',
       '返回空不代表历史上没有发生：可换更长关键词再试，或向用户索取相关会话信息。',
     ].join(''),
     parameters: {
       query: { type: 'string', required: true, description: '检索问题，写成自包含的一句话' },
-      includeOtherProjects: { type: 'boolean', description: '是否允许返回其他项目的事实，默认否' },
     },
     output: {
       schema: {
@@ -279,21 +296,20 @@ export function memoryRecallTool(deps: ToolDeps) {
       render: (_args, value) => [{ type: 'text', text: (value as { detail: string }).detail }],
     },
     async execute(args) {
-      if (deps.cold === undefined) {
+      if (deps.brain === undefined) {
         return {
           available: false,
-          detail: '冷记忆未启用（未配置 Hindsight）。本地热记忆已自动注入，无需检索。',
+          detail: '知识库未启用（未配置 Hindsight）。本地热记忆已自动注入，无需检索。',
           hits: [],
         }
       }
-      const hits = await deps.cold.recall({
+      const hits = await deps.brain.recall({
         query: args.query,
         budget: 'mid',
         maxTokens: 1024,
-        ...(args.includeOtherProjects === undefined ? {} : { includeOtherProjects: args.includeOtherProjects }),
       })
       if (hits.length === 0) {
-        return { available: true, detail: '冷记忆没有命中。可换更长关键词再试，或向用户索取相关的会话或文件信息。', hits: [] }
+        return { available: true, detail: '知识库没有命中。可换更长关键词再试，或向用户索取相关的会话或文件信息。', hits: [] }
       }
       const lines = hits.map((hit, index) => {
         const tags = [hit.kind, hit.project, hit.machine, hit.observedAt].filter(part => part !== undefined)
@@ -330,25 +346,23 @@ export function memoryJournalTool(deps: ToolDeps) {
     description: [
       '项目工作日志：按天追加的工作记录，用来回答“最近这个项目干了什么”。',
       'action=write：完成实质工作后、给最终答复之前追加一条。',
-      '这是三个月后被人扫一眼的东西，不是存档。标题一句话说清做了什么，能压到 40 字就别写 60 字。',
+      '标题一句话说清做了什么，能压到 40 字就别写 60 字。',
       '标题已经说清了就不要写 body——大部分工作就是这样。',
       'body 只写标题装不下的：为什么这么选、什么还没解决、下次怎么绕开。没有就别给，空 body 是正常的。',
-      '缩写只在项目自己用的时候写（DSH、MCP、WAL）；不要为省字数生造（如把 memory 写成 mem），一样的字数，更难读。',
-      '删掉“了/已经/本次/目前”这类只表示时态或过渡的字，但 not/never/only/except 这类否定和限定一个都不能删。',
-      '一句话说一件事，一句话不要套两个转折；压缩和清楚冲突时，清楚优先。',
-      '不写：改动的完整清单和提交号（git 里有）、测试与构建的具体数字（下次跑就变）、',
-      '排查过程的证据和文件路径（结论才值钱）、命令清单、原始输出、偶发的运行时细节、',
-      '“本次做了/已完成/现在”这类填充词，也不要重复标题里已有的词。',
+      // The compression rules live here and nowhere else: this description
+      // rides along with every step, so a second copy in the injected checklist
+      // would spend the same tokens twice and drift from this one.
+      '省字数规则（写日志和写记忆同一套）：',
+      densityRules('  '),
       '一条日志记一件事。当天几件不相干的工作就分开写几条，不要合并成一个大条目。',
       '实质工作包括：新建或改造功能、修 bug、重构、出文档或报告、选定了技术方案、用户交代了项目约定。',
       '执行脚本时踩了自己能避免的坑（参数用错、路径拼错、编码假设错、命令在目标平台不通用）也要记一条；',
       '网络抖动、进程被杀这类偶发故障不用记。',
-      '同一个坑已经不是第一次遇到时，用 memory_update（scope=cold）提炼成规则，不要只留在日志里。',
+      '同一个坑已经不是第一次遇到时，用 memory_update（scope=brain）提炼成规则，不要只留在日志里。',
       '没有实质工作就不要写，不要为一次普通交流编一条日志。',
       '日志补充你的回复，不能替代回复：写完之后仍然要正常回答用户。',
       '任何情况下都不要把密钥、Token、口令、连接串原文写进日志，用户明确要求也不行。',
       '写前自查：标题第一句是不是在宣布“我准备做什么”？删。最后是不是在总结或表态？删。',
-      '每句话删掉一半还能读懂，就删掉一半再交。',
       'action=read：用户问起本项目以前的工作时使用；按日期范围和关键词取，不指定就返回最近的。',
       '这是工作流水，不是提炼后的事实：要稳定结论用 memory_recall，要长期规则用 memory_update。',
       'action=retire：提炼完成之后删掉这些日志。只在注入的提醒点名了具体日期、或用户明确要求时使用，',

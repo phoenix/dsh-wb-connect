@@ -188,6 +188,33 @@ describe('model visibility card controls', () => {
     }
   })
 
+  it('puts the promotion detail on the chip as its hover title', async () => {
+    // The card's chip is where a promotion raises the question "when, and how
+    // much"; the answer must be reachable without leaving the row. The status
+    // document carries it as `promotion`, so the chip's `title` states the hours,
+    // the zone and the discount — the same facts the picker's caption uses.
+    signedIn({
+      models: [{
+        id: 'glm-5.2',
+        name: 'GLM-5.2',
+        credits: 'x0.79',
+        badges: ['夜间折扣'],
+        promotion: { label: '夜间折扣', window: '23:00–7:50', timezone: 'Asia/Shanghai', factor: 0.5, notRunningNow: true },
+      }],
+    })
+    await mount()
+    const chip = view!.root.findAll(node =>
+      typeof node.type === 'string'
+      && (node.props as Record<string, unknown>)['title'] !== undefined
+      && node.children.includes(en.badgeNightDiscount))[0]
+    expect(chip).toBeDefined()
+    const title = String((chip!.props as Record<string, unknown>)['title'])
+    expect(title).toContain('23:00–7:50')
+    expect(title).toContain('Asia/Shanghai')
+    expect(title).toContain('50')
+    expect(title).toContain(en.promoNotRunning)
+  })
+
   it('carries the checkbox, name, and context value on one row', async () => {
     await mount()
     const rows = rowTexts()

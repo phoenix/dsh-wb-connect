@@ -120,7 +120,28 @@ describe('hot memory prompt section', () => {
     // different day's file, or none.
     const text = memorySectionText(h.deps.store)
     expect(text).toContain('不是第一次')
-    expect(text).toContain('scope=cold')
+    expect(text).toContain('scope=brain')
+  })
+
+  it('tells the model to search cold memory on a history question', () => {
+    // The trigger rule has to live here rather than in a workspace prompt:
+    // memory is meant to be one closed loop inside this plugin, and a rule the
+    // plugin does not state is a rule a user has to restate in every project.
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('memory_recall')
+    expect(text).toMatch(/上次|之前|以前|又挂|同样的问题/)
+  })
+
+  it('forbids silently skipping recall when cold memory is unreachable', () => {
+    // The dangerous failure is a model that decides "recall is probably empty"
+    // and answers anyway, so the rule has to name the fallback explicitly.
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    const text = memorySectionText(h.deps.store)
+    expect(text).toMatch(/不可用|不可达|报错/)
+    expect(text).toContain('不要')
   })
 
   it('renders the user and project scopes in one bounded section', async () => {

@@ -197,7 +197,7 @@
 初始预算取可调配置，而非散落在代码里的常量：
 
 - 用户热记忆：默认 2200 字符；当前机器记忆包含在总注入预算内，不为它无限扩容；
-- 当前项目热记忆：默认 3000 字符；
+- 当前项目热记忆：默认 4000 字符（原 3000，项目级约定密度高，实测易触顶）；
 - 总注入目标约 1000 tokens 量级；
 - 达到 80% 时提醒整理；
 - 增长操作超限时返回现有条目和需要释放的容量；
@@ -481,7 +481,7 @@ docs/
   autoExtractionEnabled: true,    // 仅本地热存储；冷写还需 coldMemoryEnabled
   autoRecallEnabled: true,
   userCharLimit: 2200,           // 用户 + 当前机器内容受统一总注入预算约束
-  projectCharLimit: 3000,
+  projectCharLimit: 4000,
   projectMemoryLocation: 'project', // 默认项目内；central 为显式可选后备
   recallBudget: 'mid',
   recallMaxTokens: 1024,

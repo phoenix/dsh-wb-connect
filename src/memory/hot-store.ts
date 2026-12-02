@@ -35,8 +35,14 @@ export { classifySection, type SectionOwnership } from './document.ts'
 /** Default user budget in characters. */
 export const DEFAULT_USER_CHAR_LIMIT = 2200
 
-/** Default project budget in characters. */
-export const DEFAULT_PROJECT_CHAR_LIMIT = 3000
+/**
+ * Default project budget in characters.
+ *
+ * Larger than the user budget because a project's conventions (build artifacts
+ * that must be committed, known-flaky tests, install paths) are specific and
+ * numerous in a way cross-project preferences are not.
+ */
+export const DEFAULT_PROJECT_CHAR_LIMIT = 4000
 
 /** Which memory file an operation addresses. */
 export type MemoryScope = 'user' | 'project'

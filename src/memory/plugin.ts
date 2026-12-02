@@ -18,7 +18,7 @@
  */
 
 import { homedir, hostname } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -40,7 +40,7 @@ import {
   type JournalIndex,
 } from './journal.ts'
 import { registerMemoryTools } from './tools.ts'
-import type { ColdMemoryPort, HistoryPort } from './tools.ts'
+import type { BrainMemoryPort, HistoryPort } from './tools.ts'
 import type { MemoryCandidate } from './extraction.ts'
 import {
   ExtractionLedger,
@@ -173,8 +173,8 @@ export interface MemoryPluginDeps {
    * true so a caller that never considered the switch keeps today's behaviour.
    */
   readonly inject?: boolean | undefined
-  /** Cold-memory port; absent until Hindsight is configured. */
-  readonly cold?: ColdMemoryPort | undefined
+  /** Brain-memory port; absent until Hindsight is configured. */
+  readonly brain?: BrainMemoryPort | undefined
   /** Raw-history port; absent when no session-query backend is mounted. */
   readonly history?: HistoryPort | undefined
   /** Extraction runner; absent when automatic extraction is disabled. */
@@ -227,6 +227,33 @@ export interface MemoryPlugin {
 }
 
 /**
+ * The block that tells the model to look memory up before answering.
+ *
+ * This rule belongs here rather than in a workspace prompt: memory is meant to
+ * be one closed loop, and a trigger a user has to restate in every project is
+ * one that goes missing the moment they open a new repo. The plugin already
+ * injects the write side, so the read side sits next to it.
+ *
+ * Three details are load-bearing:
+ *
+ * - **The triggers are phrases, not a category.** "历史决策" is something the
+ *   model has to classify; "上次/之前/又挂了" is something it can match against
+ *   the user's words. The second fires.
+ * - **Cold memory beats the local journal for a history question.** The journal
+ *   only holds the last few weeks on this machine; the bank holds the settled
+ *   conclusions.
+ * - **An unreachable service is reported, not silently skipped.** The dangerous
+ *   failure is a model that decides recall is probably empty and answers anyway
+ *   — the user reads a confident answer and never learns memory was down.
+ */
+const RECALL_CHECK_TEXT = [
+  '【动手前检查】用户提到「上次/之前/以前/又挂了/同样的问题/按上次那样」这类回溯表述，',
+  '或症状疑似历史问题复发时，动代码或给方案之前先调 memory_recall，不要凭印象作答。',
+  '带机器名的事实说明它只对那台机器成立，引用前先核对当前机器；知识库查不到再 memory_journal（action=read）。',
+  'memory_recall 不可用或报错时必须如实告诉用户，不要静默跳过、也不要假装查过。',
+].join('\n')
+
+/**
  * The block that tells the model to record what it learned.
  *
  * Load-bearing since automatic extraction was turned off: the model is now the
@@ -269,17 +296,22 @@ const WRITE_CHECK_TEXT = [
   '对照下面几条，命中任何一条就先用工具写下来，再回复：',
   '- 用户立了规矩或交代了项目约定 → memory_update（scope=project）',
   '- 用户表达了跨项目稳定的偏好，或本机环境事实 → memory_update（scope=user）',
-  '- 得到可复用的排障结论、外部服务约束、决策理由 → memory_update（scope=cold）',
+  '- 得到可复用的排障结论、外部服务约束、决策理由 → memory_update（scope=brain）',
   '- 完成了一段实质工作 → memory_journal（action=write）。实质工作包括：新建或改造功能、修 bug、',
   '  重构、出文档或报告、选定了技术方案、用户交代了约定。没有实质工作就不要写。',
   '- 执行脚本或命令时踩了自己能避免的坑 → memory_journal 记一条：下次怎么绕开。',
   '  这类坑指参数用错、路径拼错、编码假设错、命令在目标平台不通用；不是网络抖动、进程被杀这种偶发故障。',
-  '  同一个坑已经不是第一次遇到时，改用 memory_update（scope=cold）把它提炼成规则，别只留在日志里。',
+  '  同一个坑已经不是第一次遇到时，改用 memory_update（scope=brain）把它提炼成规则，别只留在日志里。',
   '都不命中就不要写：空结果正常且常见，不要为了凑数而记录。',
   '不要记寒暄、临时进度、命令清单、原始输出，也不要记偶发的运行时细节。',
+  // The hot store rejects an over-limit write outright, so the model has to
+  // know the budget while it composes, not when the write bounces back. This
+  // block states the numbers; the journal tool's description carries the
+  // compression rules themselves, so they are not repeated here.
+  '记忆有硬字符上限（user 2200 / project 4000），超了整批写入被拒：先压字再写。',
   '日志写到三个月后还能一眼扫完：一条约 300 字，记做了什么、为什么、什么还没解决。',
-  '不写改动清单、提交号、测试数字、证据路径——那些在 git 和你的回复里，日志只留结论。',
-  '标题一句话说完；标题说清了就不要正文。删“了/已经/本次”这类时态过渡词，但否定和限定不许删。',
+  '标题一句话说完；标题说清了就不要正文。',
+  '写记忆和写日志都守 memory_journal 里的那套省字数规则。',
   '日志补充你的回复，不能替代回复：写完仍然要正常回答用户。',
   '任何情况下都不要把密钥、Token、口令、连接串原文写进记忆或日志，用户明确要求也不行。',
 ].join('\n')
@@ -311,7 +343,7 @@ export function backlogNotice(index: JournalIndex, retentionDays = DEFAULT_JOURN
     `1. memory_journal（action=read，since=${first}，until=${last}）取出全部内容，`,
     '   一次读不完就按日期分段再读，直到这些日期都看完。',
     '2. 把其中仍然成立的内容并进记忆：项目约定、架构决策及理由 → memory_update（scope=project）；',
-    '   排障结论、外部服务约束、可复用的做法 → memory_update（scope=cold）。已经过时的直接丢弃。',
+    '   排障结论、外部服务约束、可复用的做法 → memory_update（scope=brain）。已经过时的直接丢弃。',
     '3. 写完再 memory_journal（action=retire，dates=上面那些日期）删掉，并把这些日志的去向如实告诉用户。',
     '判断标准：一条事实如果不再成立，就不该进记忆；如果只对某一天有意义，也不该进记忆。',
     '如果这批日志确实没有任何值得长期保留的内容，就跳过第 2 步、直接 retire，并在回复里说明它们是空流水。',
@@ -349,7 +381,9 @@ export function memorySectionText(store: HotStore, backlog?: string | undefined)
         '',
         body,
       ]
-  const tail = backlog === undefined ? [WRITE_CHECK_TEXT] : [backlog, '', WRITE_CHECK_TEXT]
+  const tail = backlog === undefined
+    ? [RECALL_CHECK_TEXT, '', WRITE_CHECK_TEXT]
+    : [backlog, '', RECALL_CHECK_TEXT, '', WRITE_CHECK_TEXT]
   return [...head, '', ...tail].join('\n')
 }
 
@@ -439,7 +473,7 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
         store: deps.store,
         logger: deps.logger,
         ...(deps.projectRoot === undefined ? {} : { projectRoot: deps.projectRoot }),
-        ...(deps.cold === undefined ? {} : { cold: deps.cold }),
+        ...(deps.brain === undefined ? {} : { brain: deps.brain }),
         ...(deps.history === undefined ? {} : { history: deps.history }),
         registerTool: deps.registerTool,
       })
@@ -451,15 +485,19 @@ export function createMemoryPlugin(deps: MemoryPluginDeps): MemoryPlugin {
   }
 }
 
-/** Plugin configuration. Cold memory stays off until a user configures it. */
+/** Plugin configuration. Brain memory stays off until a user configures it. */
 export interface Config {
   /** Whether the memory row runs at all. */
   enabled?: boolean
   /** Whether a new or resumed Agent receives hot memory automatically. */
   hotMemoryEnabled?: boolean
   /**
-   * Whether cold memory is available. Off by default: an upgrade must never
+   * Whether brain memory is available. Off by default: an upgrade must never
    * start sending conversation content to a remote service implicitly.
+   *
+   * The name is historical. Renaming the key would silently disable memory for
+   * every profile that already sets it, so only the user-facing wording moved
+   * to "knowledge base".
    */
   coldMemoryEnabled?: boolean
   /** Whether a substantive completed turn triggers one bounded extraction. */
@@ -470,11 +508,17 @@ export interface Config {
   userCharLimit?: number
   /** Character budget for project hot memory. */
   projectCharLimit?: number
-  /** Hindsight base URL; required before cold memory works. */
+  /** Hindsight base URL; required before brain memory works. */
   hindsightUrl?: string
   /** Hindsight bank id; the shared `coding` bank by long-standing user policy. */
   hindsightBankId?: string
-  /** Machine name tagged onto cold facts so recall can stay per-machine. */
+  /**
+   * This machine's name.
+   *
+   * A fallback for facts that genuinely are machine-bound: the extractor and
+   * the model name a machine when it matters, and only then is a `machine:` tag
+   * written.
+   */
   machine?: string
 }
 
@@ -490,14 +534,14 @@ export interface Config {
 export const Config = z.object({
   enabled: z.boolean().default(true).description('是否启用记忆编排'),
   hotMemoryEnabled: z.boolean().default(true).description('是否在新会话自动注入热记忆'),
-  coldMemoryEnabled: z.boolean().default(false).description('是否启用 Hindsight 冷记忆（需要先配置）'),
+  coldMemoryEnabled: z.boolean().default(false).description('是否启用 Hindsight 知识库（排障结论、决策、成果；需要先配置）'),
   autoExtractionEnabled: z.boolean().default(false).description('实质回合结束后是否自动提取（默认关闭：由主模型用 memory_update 自行记录，避免每轮一次冷调用）'),
   autoRecallEnabled: z.boolean().default(true).description('历史意图是否自动触发召回'),
   userCharLimit: z.number().default(DEFAULT_USER_CHAR_LIMIT).description('用户热记忆字符上限'),
   projectCharLimit: z.number().default(DEFAULT_PROJECT_CHAR_LIMIT).description('项目热记忆字符上限'),
   hindsightUrl: z.string().description('Hindsight 服务地址'),
   hindsightBankId: z.string().description('Hindsight bank 名称'),
-  machine: z.string().description('本机名称，冷记忆按机器打标签时使用'),
+  machine: z.string().description('本机名称，仅在事实确实只对某台机器成立时作为标签回退'),
 }) as unknown as z<Config>
 
 /** Back-compat alias: both names are the same schema object. */
@@ -518,21 +562,21 @@ export function userMemoryRoot(env: NodeJS.ProcessEnv, home: string = homedir())
 /**
  * Apply one extracted candidate to the right store.
  * @param store - the hot store.
- * @param cold - the cold port, when configured.
+ * @param brain - the brain port, when configured.
  * @param candidate - the candidate to apply.
  * @param evidence - the turn it came from.
  */
 async function applyCandidate(
   store: HotStore,
-  cold: ColdMemoryPort | undefined,
+  brain: BrainMemoryPort | undefined,
   candidate: MemoryCandidate,
   evidence: TurnEvidence,
 ): Promise<void> {
-  if (candidate.scope === 'cold') {
-    if (cold === undefined) throw new Error('cold memory is not configured')
-    const outcome = await cold.retain({
+  if (candidate.scope === 'brain') {
+    if (brain === undefined) throw new Error('brain memory is not configured')
+    const outcome = await brain.retain({
       text: candidate.text,
-      scope: 'cold',
+      scope: 'brain',
       kind: candidate.kind ?? 'note',
       ...(evidence.machine === '' ? {} : { machine: evidence.machine }),
     })
@@ -716,12 +760,15 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
       ...(config.projectCharLimit === undefined ? {} : { projectCharLimit: config.projectCharLimit }),
     })
 
-    const cold = config.coldMemoryEnabled === true && config.hindsightUrl !== undefined
+    const brain = config.coldMemoryEnabled === true && config.hindsightUrl !== undefined
       ? new HindsightAdapter({
         baseUrl: config.hindsightUrl,
         bankId: config.hindsightBankId ?? 'coding',
         machine: readMachineName(process.env, hostname()),
-        projectId: projectRoot,
+        // The directory name, not the path: the same repository is opened from
+        // a different path on each machine, and a path tag would split one
+        // project's facts in two.
+        projectId: basename(projectRoot),
       })
       : undefined
 
@@ -732,7 +779,7 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
       ? undefined
       : new SessionHistoryAdapter(sessionQuery)
 
-    // Off unless the user turns it on: a cold extraction call after every
+    // Off unless the user turns it on: a brain extraction call after every
     // substantive turn re-reads the whole turn to re-derive what the model
     // already knew while it was working. The model writes with `memory_update`
     // and `memory_journal` instead; this runner stays available for a user who
@@ -751,7 +798,7 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
           const parts = await store.readAll()
           return parts.map(part => part.markdown).join('\n').slice(0, 4000)
         },
-        apply: async (candidate, evidence) => applyCandidate(store, cold, candidate, evidence),
+        apply: async (candidate, evidence) => applyCandidate(store, brain, candidate, evidence),
         logger,
       })
 
@@ -761,7 +808,7 @@ export function apply(ctx: Context, config: Config): void {  // The route below 
       logger,
       projectRoot,
       inject: config.hotMemoryEnabled !== false,
-      ...(cold === undefined ? {} : { cold }),
+      ...(brain === undefined ? {} : { brain }),
       ...(history === undefined ? {} : { history }),
       ...(extraction === undefined ? {} : { extraction }),
     })

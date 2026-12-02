@@ -55,7 +55,7 @@ export interface MemoryCardConfig {
   hindsightUrl?: string
   /** Hindsight bank id in effect. */
   hindsightBankId?: string
-  /** Machine name tagged onto cold facts; not a storage scope. */
+  /** This machine's name; not a storage scope, and tagged only on machine-bound facts. */
   machine?: string
 }
 

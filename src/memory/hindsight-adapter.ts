@@ -17,7 +17,7 @@
  * @module memory/hindsight-adapter
  */
 
-import type { ColdMemoryHit, ColdMemoryPort } from './tools.ts'
+import type { BrainMemoryHit, BrainMemoryPort } from './tools.ts'
 
 /** Budget levels the service accepts. */
 type RecallBudget = 'low' | 'mid' | 'high'
@@ -32,7 +32,11 @@ export interface HindsightAdapterOptions {
   readonly token?: string | undefined
   /** Machine name attached to facts that differ per machine. */
   readonly machine?: string | undefined
-  /** Stable project key attached to project facts. */
+  /**
+   * Stable project key attached to every non-user fact.
+   *
+ * A repository directory name, not a path: see {@link brainTags}.
+   */
   readonly projectId?: string | undefined
   /** Per-request timeout. */
   readonly timeoutMs?: number
@@ -56,66 +60,74 @@ interface RecallResponse {
   readonly results?: readonly RecallResult[]
 }
 
-/** A tag leaf that must match every listed tag. */
-interface TagLeaf {
-  readonly tags: readonly string[]
-  readonly match: 'all_strict'
-}
-
-/** The compound filter the service accepts for a scope union. */
-interface TagGroup {
-  readonly or: readonly TagLeaf[]
-}
-
 /**
- * Build the tag set written with every cold fact.
+ * Build the tag set written with every brain fact.
  *
- * `source:dsh` distinguishes this writer from other clients sharing the bank,
- * and a fact only claims a machine or project tag when it genuinely has one.
+ * The bank is one shared knowledge base, so a fact has to carry the provenance
+ * a later answer needs: which writer, which scope, which project, which
+ * machine. A tag is only added when the value genuinely exists — a session
+ * outside any project must not claim `project:undefined`.
+ *
+ * `project:` is the repository's directory name, not its absolute path. The
+ * path differs per machine and moves with the repo, so it would split one
+ * project's facts into two unrelated groups; the name survives both. Two
+ * different repos sharing a directory name is the accepted cost — the machine
+ * and the fact text still tell them apart.
+ *
+ * The project tag is attached regardless of scope. A brain fact is the only
+ * kind that reaches the service, and "which project decided this" is exactly
+ * what a recall across projects needs to know.
+ *
+ * The machine tag is the opposite: it is attached only when the fact really is
+ * bound to one machine. Stamping every fact with the writer's host name made a
+ * general convention read as machine-specific, so the model hedged about a rule
+ * that holds everywhere — the tag now answers "is this true only there?", not
+ * "where was this typed?".
  * @param input - the fact being written.
  * @param adapter - defaults from configuration.
  * @returns the tags to attach.
  */
-export function coldTags(
+export function brainTags(
   input: { scope: string; kind: string; machine?: string | undefined },
   adapter: { machine?: string | undefined; projectId?: string | undefined },
 ): string[] {
   const tags = ['source:dsh', `scope:${input.scope}`, `kind:${input.kind}`]
-  const machine = input.machine ?? adapter.machine
+  // Only an explicit machine, or a `user` fact — the scope that holds
+  // machine-bound environment facts — may claim one. The adapter's host name is
+  // a fallback for those two, never a default for every fact.
+  const machine = input.machine ?? (input.scope === 'user' ? adapter.machine : undefined)
   if (machine !== undefined && machine.trim() !== '') tags.push(`machine:${machine.trim()}`)
-  // A user preference spans projects, so it must not claim one: a project tag
-  // there would make it invisible to every other project's scope filter.
-  if (input.scope === 'project' && adapter.projectId !== undefined && adapter.projectId.trim() !== '') {
+  // A user preference spans projects, so it does not claim one: a `project:` tag
+  // there would assert something false about where the fact applies.
+  if (input.scope !== 'user' && adapter.projectId !== undefined && adapter.projectId.trim() !== '') {
     tags.push(`project:${adapter.projectId.trim()}`)
   }
   return tags
 }
 
 /**
- * Compose the recall tag filter for one query.
+ * Recover a project name from a fact that predates the `project:` tag.
  *
- * Scope union is required in this architecture — a user fact is always allowed
- * in addition to project facts — and `tags` alone cannot express it.
- * @param options - project/machine identity and whether other projects are allowed.
- * @returns the compound filter, or undefined when nothing constrains the query.
+ * Every entry this plugin has written names its repository in the text —
+ * "<repo> 的…" — so older facts are not attributeless. Returning undefined
+ * rather than guessing keeps a fact that names no project out of a project,
+ * which is the honest answer for a user preference or a bare tool note.
+ * @param text - the fact text.
+ * @param known - project names this session knows about, tried first so a fact
+ * about one repo is not attributed to another it happens to mention.
+ * @returns the project name, or undefined.
  */
-export function recallTagGroups(options: {
-  projectId?: string | undefined
-  machine?: string | undefined
-  includeOtherProjects?: boolean | undefined
-}): TagGroup[] | undefined {
-  const leaves: TagLeaf[] = [{ tags: ['scope:user'], match: 'all_strict' }]
-  if (options.projectId !== undefined && options.projectId.trim() !== '') {
-    const projectTags = [`scope:project`, `project:${options.projectId.trim()}`]
-    if (options.machine !== undefined && options.machine.trim() !== '') {
-      projectTags.push(`machine:${options.machine.trim()}`)
-    }
-    leaves.push({ tags: projectTags, match: 'all_strict' })
-  }
-  if (options.includeOtherProjects === true) {
-    leaves.push({ tags: ['scope:project'], match: 'all_strict' })
-  }
-  return [{ or: leaves }]
+function projectFromText(
+  text: string,
+  known: readonly string[],
+): string | undefined {
+  const named = known.find(name => name.trim() !== '' && text.includes(name))
+  if (named !== undefined) return named
+  // A repository name is one bare word; the trailing 的 is how every generated
+  // entry joins it to the statement, so the pattern stops at the first real
+  // separator instead of swallowing a phrase.
+  const match = /([A-Za-z0-9][A-Za-z0-9._-]{2,})\s*的/.exec(text)
+  return match?.[1]
 }
 
 /**
@@ -132,7 +144,7 @@ function tagValue(tags: readonly string[] | undefined, prefix: string): string |
 /**
  * The Hindsight-backed cold-memory port.
  */
-export class HindsightAdapter implements ColdMemoryPort {
+export class HindsightAdapter implements BrainMemoryPort {
   readonly #options: HindsightAdapterOptions
   readonly #fetch: typeof fetch
 
@@ -170,32 +182,37 @@ export class HindsightAdapter implements ColdMemoryPort {
   }
 
   /**
-   * Recall cold facts for the current project and machine.
-   * @param input - query, budget, and scope switches.
+   * Recall facts from the bank.
+   *
+   * Unfiltered by design. The bank is one shared knowledge base — this plugin,
+   * MCP clients and other harnesses all write into it — so the bank id already
+   * is the scope and any tag filter would hide facts whose tags another writer
+   * chose. A filter also has to agree with the write side, and the previous
+   * pair did not: writes stamped `scope:brain` while the query asked for
+   * `scope:user`/`scope:project`, so recall silently returned nothing against a
+   * bank holding dozens of facts.
+   *
+   * Narrowing is the model's job, and the tags on each hit are what it decides
+   * with.
+   * @param input - query, budget, and token cap.
    * @returns deduplicated hits.
    */
   async recall(input: {
     query: string
-    includeOtherProjects?: boolean
     budget: RecallBudget
     maxTokens: number
-  }): Promise<readonly ColdMemoryHit[]> {
-    const groups = recallTagGroups({
-      projectId: this.#options.projectId,
-      machine: this.#options.machine,
-      includeOtherProjects: input.includeOtherProjects,
-    })
+  }): Promise<readonly BrainMemoryHit[]> {
+    const known = this.#options.projectId === undefined ? [] : [this.#options.projectId]
     const response = await this.#post<RecallResponse>(
       `/v1/default/banks/${encodeURIComponent(this.#options.bankId)}/memories/recall`,
       {
         query: input.query,
         budget: input.budget,
         max_tokens: input.maxTokens,
-        ...(groups === undefined ? {} : { tag_groups: groups }),
       },
     )
     const seen = new Set<string>()
-    const hits: ColdMemoryHit[] = []
+    const hits: BrainMemoryHit[] = []
     for (const result of response.results ?? []) {
       const text = result.text?.trim()
       if (text === undefined || text === '') continue
@@ -203,7 +220,10 @@ export class HindsightAdapter implements ColdMemoryPort {
       if (seen.has(key)) continue
       seen.add(key)
       const kind = tagValue(result.tags, 'kind:')
-      const project = tagValue(result.tags, 'project:')
+      // Facts written before the project tag existed still say which repo they
+      // belong to, so the fallback keeps the "where did this come from" answer
+      // instead of returning a hit with no provenance.
+      const project = tagValue(result.tags, 'project:') ?? projectFromText(text, known)
       const machine = tagValue(result.tags, 'machine:')
       const observedAt = result.mentioned_at ?? result.occurred_start
       hits.push({
@@ -239,14 +259,14 @@ export class HindsightAdapter implements ColdMemoryPort {
       {
         items: [{
           content,
-          tags: coldTags(input, this.#options),
+          tags: brainTags(input, this.#options),
         }],
         async: true,
       },
     )
     return {
       accepted: true,
-      detail: '已提交到冷记忆队列。提交成功不等于已经可以召回；后台抽取完成后才会命中。',
+      detail: '已提交到知识库队列。提交成功不等于已经可以召回；后台抽取完成后才会命中。',
     }
   }
 }

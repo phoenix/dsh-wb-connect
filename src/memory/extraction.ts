@@ -82,14 +82,22 @@ export function isSubstantive(signals: TurnSignals): boolean {
 
 /** One extracted candidate, as the extractor reports it. */
 export interface MemoryCandidate {
-  readonly scope: 'user' | 'project' | 'cold'
+  readonly scope: 'user' | 'project' | 'brain'
   readonly section: string
   readonly text: string
   readonly confidence: number
   /** For a correction: the existing text this replaces. */
   readonly supersedes?: string
-  /** For cold memory: what kind of fact this is. */
+  /** For brain memory: what kind of fact this is. */
   readonly kind?: string
+  /**
+   * Only when the fact is true on one machine alone.
+   *
+   * The extractor decides; the plugin never assumes. A fact stamped with a
+   * machine it does not belong to reads to the model as machine-specific, so a
+   * general rule would get hedged against.
+   */
+  readonly machine?: string
 }
 
 /** State of one extraction attempt. */
@@ -277,16 +285,17 @@ export const EXTRACTION_SYSTEM_PROMPT = [
   '只有三个，按「这条事实离开什么范围就失效」来选：',
   '  user —— 换项目、换目录都成立：用户的稳定偏好，以及本机环境本身的事实（路径、盘符、已装工具）。',
   '  project —— 只在这个仓库成立：项目约定、架构决策、只对本项目有意义的变量和路径。',
-  '  cold —— 离开时间也该留着：排障结论、外部服务与 API 的调用约束、决策理由、成果。',
-  '外部接口的行为、第三方服务的限制、通用工具或宿主的用法，都属于 cold，不要写进 user。',
-  '写 user 的本机事实时，在 text 里带上「机器：」后面的那个机器名，让人一眼看出适用于哪台机器。',
+  '  brain —— 值得长期沉淀的知识：排障结论、外部服务与 API 的调用约束、决策理由、成果。',
+  '外部接口的行为、第三方服务的限制、通用工具或宿主的用法，都属于 brain，不要写进 user。',
+  '【machine】字段只在「这条事实只对某台机器成立」时才填（写 user 的本机事实时用），值取下面「机器：」后面的名字。',
+  '通用结论、跨机器都成立的做法，一律不要填 machine —— 填了会让人误以为它只适用那台机器。',
   '一条事实只进一个 scope，不要同时写进两个。',
   '',
   '【纠正】',
   '纠正已有内容时用 supersedes 填 existingMemory 里那一行原文；改错的那句就地改，不要追加一条相反的说法。',
   '',
   '【输出格式】',
-  '{"candidates":[{"scope":"user|project|cold","section":"章节名","text":"一句话事实","confidence":0-1,"supersedes":"可选","kind":"可选"}]}',
+  '{"candidates":[{"scope":"user|project|brain","section":"章节名","text":"一句话事实","confidence":0-1,"supersedes":"可选","kind":"可选","machine":"可选"}]}',
 ].join('\n')
 
 /**
@@ -343,7 +352,7 @@ export function parseCandidates(reply: string): MemoryCandidate[] {
     const section = typeof record.section === 'string' ? record.section.trim() : ''
     const confidence = typeof record.confidence === 'number' ? record.confidence : 0
     if (text === '' || section === '') continue
-    if (scope !== 'user' && scope !== 'project' && scope !== 'cold') continue
+    if (scope !== 'user' && scope !== 'project' && scope !== 'brain') continue
     // A low-confidence guess is worse than no memory: it invites wrong facts.
     if (confidence < 0.5) continue
     candidates.push({
@@ -355,6 +364,7 @@ export function parseCandidates(reply: string): MemoryCandidate[] {
         ? { supersedes: record.supersedes.trim() }
         : {}),
       ...(typeof record.kind === 'string' && record.kind.trim() !== '' ? { kind: record.kind.trim() } : {}),
+      ...(typeof record.machine === 'string' && record.machine.trim() !== '' ? { machine: record.machine.trim() } : {}),
     })
   }
   return candidates

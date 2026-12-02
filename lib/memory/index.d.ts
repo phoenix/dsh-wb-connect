@@ -123,8 +123,14 @@ declare function visibleText(document: MemoryDocument, options?: {
 //#region src/memory/hot-store.d.ts
 /** Default user budget in characters. */
 declare const DEFAULT_USER_CHAR_LIMIT = 2200;
-/** Default project budget in characters. */
-declare const DEFAULT_PROJECT_CHAR_LIMIT = 3000;
+/**
+ * Default project budget in characters.
+ *
+ * Larger than the user budget because a project's conventions (build artifacts
+ * that must be committed, known-flaky tests, install paths) are specific and
+ * numerous in a way cross-project preferences are not.
+ */
+declare const DEFAULT_PROJECT_CHAR_LIMIT = 4000;
 /** Which memory file an operation addresses. */
 type MemoryScope = 'user' | 'project';
 /** One hot-store operation, applied in order inside a single atomic batch. */
@@ -495,26 +501,31 @@ declare function retireJournalDays(projectRoot: string, dates: readonly string[]
 }>;
 //#endregion
 //#region src/memory/tools.d.ts
-/** Scope names the model may pass, mapped onto the hot store's scopes. */
-declare const SCOPE_VALUES: readonly ["user", "project", "cold"];
+/**
+ * Scope names the model may pass, mapped onto the hot store's scopes.
+ *
+ * `brain` covers distilled knowledge: decisions, troubleshooting conclusions,
+ * outcomes. It is named for what it holds rather than for a cache tier — these
+ * facts outlive the session, they are not a colder copy of it.
+ */
+declare const SCOPE_VALUES: readonly ["user", "project", "brain"];
 /** Scope literal accepted from the model. */
 type ToolScope = (typeof SCOPE_VALUES)[number];
-/** One cold-memory hit, as this plugin reports it. */
-interface ColdMemoryHit {
+/** One brain-memory hit, as this plugin reports it. */
+interface BrainMemoryHit {
   readonly text: string;
   readonly kind?: string;
   readonly project?: string;
   readonly machine?: string;
   readonly observedAt?: string;
 }
-/** The cold-memory port. Absent when Hindsight is not configured. */
-interface ColdMemoryPort {
+/** The brain-memory port. Absent when Hindsight is not configured. */
+interface BrainMemoryPort {
   recall(input: {
     query: string;
-    includeOtherProjects?: boolean;
     budget: 'mid';
     maxTokens: number;
-  }): Promise<readonly ColdMemoryHit[]>;
+  }): Promise<readonly BrainMemoryHit[]>;
   retain(input: {
     text: string;
     scope: ToolScope;
@@ -552,7 +563,7 @@ interface HistoryPort {
 interface ToolDeps {
   readonly store: HotStore;
   readonly logger: MemoryLogger;
-  readonly cold?: ColdMemoryPort | undefined;
+  readonly brain?: BrainMemoryPort | undefined;
   readonly history?: HistoryPort | undefined;
   /** The project root, which both scopes the journal and names it. Absent outside a project. */
   readonly projectRoot?: string | undefined;
@@ -650,14 +661,22 @@ interface TurnSignals {
 declare function isSubstantive(signals: TurnSignals): boolean;
 /** One extracted candidate, as the extractor reports it. */
 interface MemoryCandidate {
-  readonly scope: 'user' | 'project' | 'cold';
+  readonly scope: 'user' | 'project' | 'brain';
   readonly section: string;
   readonly text: string;
   readonly confidence: number;
   /** For a correction: the existing text this replaces. */
   readonly supersedes?: string;
-  /** For cold memory: what kind of fact this is. */
+  /** For brain memory: what kind of fact this is. */
   readonly kind?: string;
+  /**
+   * Only when the fact is true on one machine alone.
+   *
+   * The extractor decides; the plugin never assumes. A fact stamped with a
+   * machine it does not belong to reads to the model as machine-specific, so a
+   * general rule would get hedged against.
+   */
+  readonly machine?: string;
 }
 /** State of one extraction attempt. */
 type ExtractionState = 'pending' | 'succeeded' | 'empty' | 'failed';
@@ -899,7 +918,7 @@ interface MemoryCardConfig {
   hindsightUrl?: string;
   /** Hindsight bank id in effect. */
   hindsightBankId?: string;
-  /** Machine name tagged onto cold facts; not a storage scope. */
+  /** This machine's name; not a storage scope, and tagged only on machine-bound facts. */
   machine?: string;
 }
 /** The files the memory row is actually writing to. */
@@ -1056,15 +1075,19 @@ interface MemoryPlugin {
  * @returns true when at least one snapshot remains visible.
  */
 declare function hasVisibleSnapshot(seen: readonly SeenMemory[], surface?: ReadonlySet<number>): boolean;
-/** Plugin configuration. Cold memory stays off until a user configures it. */
+/** Plugin configuration. Brain memory stays off until a user configures it. */
 interface Config {
   /** Whether the memory row runs at all. */
   enabled?: boolean;
   /** Whether a new or resumed Agent receives hot memory automatically. */
   hotMemoryEnabled?: boolean;
   /**
-   * Whether cold memory is available. Off by default: an upgrade must never
+   * Whether brain memory is available. Off by default: an upgrade must never
    * start sending conversation content to a remote service implicitly.
+   *
+   * The name is historical. Renaming the key would silently disable memory for
+   * every profile that already sets it, so only the user-facing wording moved
+   * to "knowledge base".
    */
   coldMemoryEnabled?: boolean;
   /** Whether a substantive completed turn triggers one bounded extraction. */
@@ -1075,11 +1098,17 @@ interface Config {
   userCharLimit?: number;
   /** Character budget for project hot memory. */
   projectCharLimit?: number;
-  /** Hindsight base URL; required before cold memory works. */
+  /** Hindsight base URL; required before brain memory works. */
   hindsightUrl?: string;
   /** Hindsight bank id; the shared `coding` bank by long-standing user policy. */
   hindsightBankId?: string;
-  /** Machine name tagged onto cold facts so recall can stay per-machine. */
+  /**
+   * This machine's name.
+   *
+   * A fallback for facts that genuinely are machine-bound: the extractor and
+   * the model name a machine when it matters, and only then is a `machine:` tag
+   * written.
+   */
   machine?: string;
 }
 /**
@@ -1339,32 +1368,45 @@ interface HindsightAdapterOptions {
   readonly token?: string | undefined;
   /** Machine name attached to facts that differ per machine. */
   readonly machine?: string | undefined;
-  /** Stable project key attached to project facts. */
+  /**
+   * Stable project key attached to every non-user fact.
+   *
+   * A repository directory name, not a path: see {@link brainTags}.
+   */
   readonly projectId?: string | undefined;
   /** Per-request timeout. */
   readonly timeoutMs?: number;
   /** Injected fetch, for tests. */
   readonly fetch?: typeof fetch;
 }
-/** A tag leaf that must match every listed tag. */
-interface TagLeaf {
-  readonly tags: readonly string[];
-  readonly match: 'all_strict';
-}
-/** The compound filter the service accepts for a scope union. */
-interface TagGroup {
-  readonly or: readonly TagLeaf[];
-}
 /**
- * Build the tag set written with every cold fact.
+ * Build the tag set written with every brain fact.
  *
- * `source:dsh` distinguishes this writer from other clients sharing the bank,
- * and a fact only claims a machine or project tag when it genuinely has one.
+ * The bank is one shared knowledge base, so a fact has to carry the provenance
+ * a later answer needs: which writer, which scope, which project, which
+ * machine. A tag is only added when the value genuinely exists — a session
+ * outside any project must not claim `project:undefined`.
+ *
+ * `project:` is the repository's directory name, not its absolute path. The
+ * path differs per machine and moves with the repo, so it would split one
+ * project's facts into two unrelated groups; the name survives both. Two
+ * different repos sharing a directory name is the accepted cost — the machine
+ * and the fact text still tell them apart.
+ *
+ * The project tag is attached regardless of scope. A brain fact is the only
+ * kind that reaches the service, and "which project decided this" is exactly
+ * what a recall across projects needs to know.
+ *
+ * The machine tag is the opposite: it is attached only when the fact really is
+ * bound to one machine. Stamping every fact with the writer's host name made a
+ * general convention read as machine-specific, so the model hedged about a rule
+ * that holds everywhere — the tag now answers "is this true only there?", not
+ * "where was this typed?".
  * @param input - the fact being written.
  * @param adapter - defaults from configuration.
  * @returns the tags to attach.
  */
-declare function coldTags(input: {
+declare function brainTags(input: {
   scope: string;
   kind: string;
   machine?: string | undefined;
@@ -1373,35 +1415,32 @@ declare function coldTags(input: {
   projectId?: string | undefined;
 }): string[];
 /**
- * Compose the recall tag filter for one query.
- *
- * Scope union is required in this architecture — a user fact is always allowed
- * in addition to project facts — and `tags` alone cannot express it.
- * @param options - project/machine identity and whether other projects are allowed.
- * @returns the compound filter, or undefined when nothing constrains the query.
- */
-declare function recallTagGroups(options: {
-  projectId?: string | undefined;
-  machine?: string | undefined;
-  includeOtherProjects?: boolean | undefined;
-}): TagGroup[] | undefined;
-/**
  * The Hindsight-backed cold-memory port.
  */
-declare class HindsightAdapter implements ColdMemoryPort {
+declare class HindsightAdapter implements BrainMemoryPort {
   #private;
   constructor(options: HindsightAdapterOptions);
   /**
-   * Recall cold facts for the current project and machine.
-   * @param input - query, budget, and scope switches.
+   * Recall facts from the bank.
+   *
+   * Unfiltered by design. The bank is one shared knowledge base — this plugin,
+   * MCP clients and other harnesses all write into it — so the bank id already
+   * is the scope and any tag filter would hide facts whose tags another writer
+   * chose. A filter also has to agree with the write side, and the previous
+   * pair did not: writes stamped `scope:brain` while the query asked for
+   * `scope:user`/`scope:project`, so recall silently returned nothing against a
+   * bank holding dozens of facts.
+   *
+   * Narrowing is the model's job, and the tags on each hit are what it decides
+   * with.
+   * @param input - query, budget, and token cap.
    * @returns deduplicated hits.
    */
   recall(input: {
     query: string;
-    includeOtherProjects?: boolean;
     budget: RecallBudget;
     maxTokens: number;
-  }): Promise<readonly ColdMemoryHit[]>;
+  }): Promise<readonly BrainMemoryHit[]>;
   /**
    * Submit one fact for extraction and storage.
    * @param input - the fact, its scope, and an optional evidence line.
@@ -1509,4 +1548,4 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, JOURNAL_ENTRY_CHAR_LIMIT, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, cardConfig, cardPaths, classifySection, coldTags, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, recallTagGroups, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, splitJournalEntries, supersedeEntry, visibleText, withHotMemory };
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, JOURNAL_ENTRY_CHAR_LIMIT, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, brainTags, cardConfig, cardPaths, classifySection, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, splitJournalEntries, supersedeEntry, visibleText, withHotMemory };

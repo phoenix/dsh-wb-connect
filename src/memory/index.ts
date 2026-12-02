@@ -84,7 +84,7 @@ export {
   type TurnEvidence,
   type TurnSignals,
 } from './extraction.ts'
-export { HindsightAdapter, coldTags, recallTagGroups } from './hindsight-adapter.ts'
+export { HindsightAdapter, brainTags } from './hindsight-adapter.ts'
 export { SessionHistoryAdapter, eventText } from './session-history.ts'
 export { EXTRACTION_PURPOSE, LlmExtractor } from './llm-extractor.ts'
 export {

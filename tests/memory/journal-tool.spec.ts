@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { memoryJournalTool } from '../../src/memory/tools.ts'
+import { memoryJournalTool, memoryUpdateTool } from '../../src/memory/tools.ts'
 import { journalDate, journalDirFor, journalFilePath, listJournalDates } from '../../src/memory/journal.ts'
 import { HotStore } from '../../src/memory/hot-store.ts'
+import { DENSITY_RULES } from '../../src/memory/wording.ts'
+import { memorySectionText } from '../../src/memory/plugin.ts'
 
 /**
  * `memory_journal` is the model's own work log. It has two failure modes worth
@@ -66,12 +68,48 @@ describe('memory_journal write', () => {
     expect(tool.description).toContain('提交号')
     expect(tool.description).toContain('就不要写 body')
     expect(tool.description).toContain('空 body 是正常的')
-    expect(tool.description).toContain('填充词')
     // Compression must never cost a negation: a dropped 不要 turns a warning
     // into an instruction, which is worse than an extra ten characters.
     expect(tool.description).toContain('否定和限定一个都不能删')
     expect(tool.description).toContain('不要为省字数生造')
     expect(tool.description).toContain('清楚优先')
+  })
+
+  it('carries the shared compression rules exactly once', async () => {
+    const root = scratch()
+    const tool = issue(root)
+    // The rules live in one module and are rendered in this description alone.
+    // The injected checklist and `memory_update` point here rather than copying
+    // them, so any rule appearing twice inside this one paragraph would mean the
+    // deduplication regressed. Only the prose rules are checked: a bare phrase
+    // like "否定和限定" may legitimately recur in the surrounding sentences.
+    for (const rule of DENSITY_RULES) {
+      const first = tool.description.indexOf(rule)
+      expect(first).toBeGreaterThanOrEqual(0)
+      expect(tool.description.indexOf(rule, first + 1)).toBe(-1)
+    }
+  })
+
+  it('leaves the injected checklist and memory_update pointing here, not restating', async () => {
+    const root = scratch()
+    const update = memoryUpdateTool({
+      store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
+      logger: { warn: vi.fn(), info: vi.fn() },
+      projectRoot: root,
+    })
+    // The rules ride along with every step already, because the journal tool's
+    // description is in the tool schema. Restating them in the other two prompts
+    // spends the same tokens twice and lets the copies drift; the pointers are
+    // what has to survive.
+    const checklist = memorySectionText(new HotStore({ projectRoot: root, userRoot: join(root, 'home') }))
+    for (const text of [checklist, update.description]) {
+      expect(text).toContain('省字数规则')
+      for (const rule of DENSITY_RULES) expect(text).not.toContain(rule)
+    }
+    // The budget is the exception: an over-limit batch is refused outright, so
+    // the model has to see the numbers where it composes a memory entry.
+    expect(update.description).toContain('2200')
+    expect(update.description).toContain('4000')
   })
 
   it('cuts an oversized body and says so instead of storing it whole', async () => {
