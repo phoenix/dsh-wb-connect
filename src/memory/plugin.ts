@@ -54,7 +54,7 @@ import {
   type TurnEvidence,
   type TurnSignals,
 } from './extraction.ts'
-import { HindsightAdapter } from './hindsight-adapter.ts'
+import { DEFAULT_HINDSIGHT_BANK, HindsightAdapter, normalizeHindsightUrl, probeHindsight } from './hindsight-adapter.ts'
 import { SessionHistoryAdapter, type SessionQueryLike } from './session-history.ts'
 import { LlmExtractor, type ExtractionRoute, type LlmStreamLike } from './llm-extractor.ts'
 import { createMemoryKey, registerMemoryStatusRoute } from './status-route.ts'
@@ -689,11 +689,14 @@ export async function countExtractions(userRoot: string): Promise<number> {
  * success.
  * @param ctx - the memory row's context.
  * @param update - the fields to change.
+ * @param running - the configuration this row is running under, used to fill in
+ * whichever half of the endpoint the update leaves alone.
  * @returns `undefined` on success, or why the write was refused.
  */
 export async function saveCardConfig(
   ctx: Context,
   update: MemoryCardUpdate,
+  running: Config,
 ): Promise<string | undefined> {
   const editor = ctx.get('configEditor') as {
     edit: (
@@ -703,22 +706,72 @@ export async function saveCardConfig(
   } | undefined
   const entry = (ctx as unknown as { fiber?: { entry?: unknown } }).fiber?.entry
   if (editor === undefined || entry === undefined) return 'this profile cannot persist plugin configuration'
-  await editor.edit(entry, current => {
-    const next: Record<string, unknown> = { ...current }
-    if ('hindsightUrl' in update) next['hindsightUrl'] = update.hindsightUrl.trim()
-    if ('hindsightBankId' in update) next['hindsightBankId'] = update.hindsightBankId.trim() === ''
-      ? undefined
-      : update.hindsightBankId.trim()
-    for (const field of ['enabled', 'hotMemoryEnabled', 'coldMemoryEnabled', 'autoExtractionEnabled'] as const) {
-      const value = (update as Record<string, unknown>)[field]
-      if (typeof value === 'boolean') next[field] = value
-    }
-    // A blank url must not leave a key behind: `hindsightUrl: ''` would read as
-    // configured-but-empty and the card would offer cold memory it cannot reach.
-    if (next['hindsightUrl'] === '') delete next['hindsightUrl']
-    return next
-  })
+  // Switching cold memory on is the moment the endpoint starts being used, so
+  // it is verified too: an address stored earlier (before saves were checked)
+  // must not be trusted just because it is already written down.
+  const editsEndpoint = 'hindsightUrl' in update
+    || 'hindsightBankId' in update
+    || (update as Record<string, unknown>)['coldMemoryEnabled'] === true
+  // Verified before the write, not after: a bad address used to be stored and
+  // only showed up much later as a recall that quietly returned nothing.
+  const refusal = editsEndpoint ? await verifyEndpoint(update, running) : undefined
+  if (refusal !== undefined) return refusal
+  try {
+    await editor.edit(entry, current => {
+      const next: Record<string, unknown> = { ...current }
+      if ('hindsightUrl' in update) {
+        const url = normalizeHindsightUrl(update.hindsightUrl)
+        // A blank url must not leave a key behind: `hindsightUrl: ''` would read
+        // as configured-but-empty and the card would offer cold memory it
+        // cannot reach. Assigning `undefined` instead of deleting looks
+        // equivalent but is not: the editor compares the composed row against
+        // the candidate object it was handed, and a key holding `undefined`
+        // survives that comparison as a difference, so every such save was
+        // refused as "overridden by a home patch or command-line overlay".
+        if (url === '') delete next['hindsightUrl']
+        else next['hindsightUrl'] = url
+      }
+      if ('hindsightBankId' in update) {
+        const bank = update.hindsightBankId.trim()
+        if (bank === '') delete next['hindsightBankId']
+        else next['hindsightBankId'] = bank
+      }
+      for (const field of ['enabled', 'hotMemoryEnabled', 'coldMemoryEnabled', 'autoExtractionEnabled'] as const) {
+        const value = (update as Record<string, unknown>)[field]
+        if (typeof value === 'boolean') next[field] = value
+      }
+      return next
+    })
+  } catch (error: unknown) {
+    // The editor's own message names the layers; the card needs to say what the
+    // user can do about it, which is edit the file it points at.
+    const message = error instanceof Error ? error.message : String(error)
+    return message.includes('overridden by a home patch')
+      ? `${message}。这通常说明同一个 id 在 ~/.dsh/cordis.patch.yml 或启动参数里也配了 config，需要先去掉那一层。`
+      : message
+  }
   return undefined
+}
+
+/**
+ * Check the endpoint a pending edit would leave configured.
+ *
+ * The values in the update win over the running config, because the user may be
+ * changing only the bank or only the address: either way the pair that ends up
+ * saved is what has to work.
+ * @param update - the pending edit.
+ * @param running - the configuration this row is running under.
+ * @returns `undefined` when the endpoint answers, or the reason it does not.
+ */
+async function verifyEndpoint(
+  update: MemoryCardUpdate,
+  running: Config,
+): Promise<string | undefined> {
+  const current = cardConfig(running)
+  const url = normalizeHindsightUrl('hindsightUrl' in update ? update.hindsightUrl : current.hindsightUrl ?? '')
+  if (url === '') return undefined
+  const bank = ('hindsightBankId' in update ? update.hindsightBankId : current.hindsightBankId ?? '').trim()
+  return probeHindsight(url, bank === '' ? DEFAULT_HINDSIGHT_BANK : bank)
 }
 
 /**
@@ -733,7 +786,7 @@ function registerCardRoute(ctx: Context, config: Config): void {
       config: () => cardConfig(config),
       paths: () => cardPaths(process.env),
       extractionCount: () => countExtractions(userMemoryRoot(process.env)),
-      save: async update => saveCardConfig(ctx, update),
+      save: async update => saveCardConfig(ctx, update, config),
     }, key)
   })
 }

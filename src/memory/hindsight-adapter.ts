@@ -22,6 +22,83 @@ import type { BrainMemoryHit, BrainMemoryPort } from './tools.ts'
 /** Budget levels the service accepts. */
 type RecallBudget = 'low' | 'mid' | 'high'
 
+/** The bank used when the user names none; a long-standing user policy. */
+export const DEFAULT_HINDSIGHT_BANK = 'coding'
+
+/**
+ * Reduce whatever the user pasted to the REST root.
+ *
+ * Two shapes arrive in practice. One is a base URL, possibly with a trailing
+ * slash. The other is the MCP endpoint this same server also publishes
+ * (`http://host:8888/mcp`): it reaches the same process but 404s every REST
+ * path, because `/v1/...` below it is not a route. Both name the same service,
+ * so the suffix is dropped instead of asking the user to notice the difference.
+ *
+ * An API path below the root (`.../v1/default/banks/coding`) is cut for the
+ * same reason: the adapter appends its own path, and a kept prefix would double
+ * it.
+ * @param raw - the value from the configuration.
+ * @returns the REST root, without a trailing slash.
+ */
+export function normalizeHindsightUrl(raw: string): string {
+  let url = raw.trim().replace(/\/+$/, '')
+  url = url.replace(/\/(?:mcp|sse)(?:\/.*)?$/i, '')
+  url = url.replace(/\/v1(?:\/.*)?$/i, '')
+  return url.replace(/\/+$/, '')
+}
+
+/** Options for {@link probeHindsight}. */
+export interface ProbeOptions {
+  /** Per-request timeout; short because this runs while the user waits. */
+  readonly timeoutMs?: number
+  /** Injected fetch, for tests. */
+  readonly fetch?: typeof fetch
+}
+
+/**
+ * Ask the service whether it is there and knows the bank.
+ *
+ * Configuration used to be saved unverified, so an unreachable endpoint or a
+ * misspelled bank surfaced much later as a recall that silently returned
+ * nothing. The bank's own stats route answers both questions at once: 200 means
+ * reachable and the bank exists, 404 means the bank does not, and anything else
+ * is the endpoint's own answer.
+ *
+ * The reason is returned rather than thrown: the caller shows it verbatim and
+ * refuses the save, which is the only moment the user is still looking.
+ * @param baseUrl - REST root, as {@link normalizeHindsightUrl} returns it.
+ * @param bankId - the bank to look up.
+ * @param options - timeout and injected fetch.
+ * @returns `undefined` when the endpoint is usable, or why it is not.
+ */
+export async function probeHindsight(
+  baseUrl: string,
+  bankId: string,
+  options: ProbeOptions = {},
+): Promise<string | undefined> {
+  const base = normalizeHindsightUrl(baseUrl)
+  if (base === '') return 'Hindsight 地址为空，无法校验连通性。'
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000)
+  try {
+    const response = await (options.fetch ?? fetch)(
+      `${base}/v1/default/banks/${encodeURIComponent(bankId)}/stats`,
+      { method: 'GET', headers: { accept: 'application/json' }, signal: controller.signal },
+    )
+    if (response.ok) return undefined
+    if (response.status === 404) return `Hindsight 上没有名为「${bankId}」的记忆库，请核对记忆库名称。`
+    return `Hindsight 返回 HTTP ${response.status}（${base}）。`
+  } catch (error: unknown) {
+    const aborted = controller.signal.aborted
+    const reason = error instanceof Error ? error.message : String(error)
+    return aborted
+      ? `连接 Hindsight 超时（${base}），请确认服务已启动且地址可达。`
+      : `无法连接 Hindsight（${base}）：${reason}`
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Options for {@link HindsightAdapter}. */
 export interface HindsightAdapterOptions {
   /** Service base URL, without a trailing slash. */
@@ -149,7 +226,9 @@ export class HindsightAdapter implements BrainMemoryPort {
   readonly #fetch: typeof fetch
 
   constructor(options: HindsightAdapterOptions) {
-    this.#options = { ...options, baseUrl: options.baseUrl.replace(/\/+$/, '') }
+    // Normalized here as well as on save: a profile edited by hand still has to
+    // reach the REST root, and `.../mcp` 404s every path this adapter appends.
+    this.#options = { ...options, baseUrl: normalizeHindsightUrl(options.baseUrl) }
     this.#fetch = options.fetch ?? fetch
   }
 

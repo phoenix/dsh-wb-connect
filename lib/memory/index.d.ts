@@ -1156,9 +1156,11 @@ declare function countExtractions(userRoot: string): Promise<number>;
  * success.
  * @param ctx - the memory row's context.
  * @param update - the fields to change.
+ * @param running - the configuration this row is running under, used to fill in
+ * whichever half of the endpoint the update leaves alone.
  * @returns `undefined` on success, or why the write was refused.
  */
-declare function saveCardConfig(ctx: Context, update: MemoryCardUpdate): Promise<string | undefined>;
+declare function saveCardConfig(ctx: Context, update: MemoryCardUpdate, running: Config): Promise<string | undefined>;
 /**
  * Cordis entry point.
  * @param ctx - the plugin context.
@@ -1358,6 +1360,48 @@ declare function ignoreHint(memoryDir: string): string;
 //#region src/memory/hindsight-adapter.d.ts
 /** Budget levels the service accepts. */
 type RecallBudget = 'low' | 'mid' | 'high';
+/** The bank used when the user names none; a long-standing user policy. */
+declare const DEFAULT_HINDSIGHT_BANK = "coding";
+/**
+ * Reduce whatever the user pasted to the REST root.
+ *
+ * Two shapes arrive in practice. One is a base URL, possibly with a trailing
+ * slash. The other is the MCP endpoint this same server also publishes
+ * (`http://host:8888/mcp`): it reaches the same process but 404s every REST
+ * path, because `/v1/...` below it is not a route. Both name the same service,
+ * so the suffix is dropped instead of asking the user to notice the difference.
+ *
+ * An API path below the root (`.../v1/default/banks/coding`) is cut for the
+ * same reason: the adapter appends its own path, and a kept prefix would double
+ * it.
+ * @param raw - the value from the configuration.
+ * @returns the REST root, without a trailing slash.
+ */
+declare function normalizeHindsightUrl(raw: string): string;
+/** Options for {@link probeHindsight}. */
+interface ProbeOptions {
+  /** Per-request timeout; short because this runs while the user waits. */
+  readonly timeoutMs?: number;
+  /** Injected fetch, for tests. */
+  readonly fetch?: typeof fetch;
+}
+/**
+ * Ask the service whether it is there and knows the bank.
+ *
+ * Configuration used to be saved unverified, so an unreachable endpoint or a
+ * misspelled bank surfaced much later as a recall that silently returned
+ * nothing. The bank's own stats route answers both questions at once: 200 means
+ * reachable and the bank exists, 404 means the bank does not, and anything else
+ * is the endpoint's own answer.
+ *
+ * The reason is returned rather than thrown: the caller shows it verbatim and
+ * refuses the save, which is the only moment the user is still looking.
+ * @param baseUrl - REST root, as {@link normalizeHindsightUrl} returns it.
+ * @param bankId - the bank to look up.
+ * @param options - timeout and injected fetch.
+ * @returns `undefined` when the endpoint is usable, or why it is not.
+ */
+declare function probeHindsight(baseUrl: string, bankId: string, options?: ProbeOptions): Promise<string | undefined>;
 /** Options for {@link HindsightAdapter}. */
 interface HindsightAdapterOptions {
   /** Service base URL, without a trailing slash. */
@@ -1548,4 +1592,4 @@ declare class SessionHistoryAdapter implements HistoryPort {
   }[]>;
 }
 //#endregion
-export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, JOURNAL_ENTRY_CHAR_LIMIT, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, brainTags, cardConfig, cardPaths, classifySection, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, parseCandidates, parseMemoryDocument, patchEntry, protectedSections, readJournal, readMachineName, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, splitJournalEntries, supersedeEntry, visibleText, withHotMemory };
+export { AGENT_SECTION, Config, ConfigSchema, DEFAULT_HINDSIGHT_BANK, DEFAULT_JOURNAL_CHAR_BUDGET, DEFAULT_JOURNAL_RETENTION_DAYS, DEFAULT_PROJECT_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, EMPTY_MEMORY_DOCUMENT, EXTRACTION_POLICY_VERSION, EXTRACTION_PURPOSE, ExtractionLedger, type ExtractionRecord, ExtractionRunner, type ExtractionState, HindsightAdapter, HotStore, type HotStoreOptions, type InjectedMessage, JOURNAL_DIR_NAME, JOURNAL_ENTRY_CHAR_LIMIT, type JournalDay, type JournalEntry, type JournalIndex, type JournalQuery, type JournalReadResult, LlmExtractor, MEMORY_KEY_HEADER, MEMORY_SECTION_NAME, MEMORY_SOURCE_KIND, MEMORY_STATUS_PATH, type MemoryCandidate, type MemoryCardConfig, type MemoryCardField, type MemoryCardPaths, type MemoryCardSaveResult, type MemoryCardStatus, type MemoryCardUpdate, type MemoryDocument, type MemoryEntry, type MemoryOperation, type MemoryScope, type MemorySection, type MemorySnapshot, type MemoryStatusRouteOptions, type MemoryWriteResult, PROJECT_MEMORY_DIR, type PreStepDecision, type PreStepPayload, type SeenMemory, SessionHistoryAdapter, type StagedMessage, type TurnCollectorAgent, type TurnCollectorSession, type TurnEvidence, type TurnSignals, appendEntry, appendJournal, apply, brainTags, cardConfig, cardPaths, classifySection, collectTurn, countExtractions, createMemoryKey, entryText, eventText, extractionKey, extractionLedgerPath, hasVisibleSnapshot, ignoreHint, isGitIgnored, isInsideGitWorkTree, isJournalFile, isMemoryCardUpdate, isSubstantive, journalDate, journalDirFor, journalFilePath, journalIndexSync, listJournalDates, memoryFilePathFor, memoryJournalTool, memoryMessage, memoryRecallTool, memoryStatusHandler, memoryUpdateTool, memoryWriteHeaders, name, normalizeHindsightUrl, parseCandidates, parseMemoryDocument, patchEntry, probeHindsight, protectedSections, readJournal, readMachineName, registerMemoryStatusRoute, registerMemoryTools, removeEntry, renderHotMemory, renderJournalEntry, renderMemoryDocument, resolveProjectRoot, retireJournalDays, saveCardConfig, seenMemoryMessages, sessionSearchTool, splitJournalEntries, supersedeEntry, visibleText, withHotMemory };
