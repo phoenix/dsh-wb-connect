@@ -1196,9 +1196,23 @@ export class WorkBuddyAtRestKeyProvider {
    * any resolution has happened).
    */
   helperPath(): string | undefined {
-    if (this.explicitPath !== undefined) return this.explicitPath
+    if (this.explicitPath !== undefined) return this.helperTargetFor(this.explicitPath)
     if (this.discovery === 'none') return undefined
-    return this.discoveredPath ?? this.defaultPath
+    return this.helperTargetFor(this.discoveredPath ?? this.defaultPath)
+  }
+
+  /**
+   * The binary a resolved path actually runs, following a 5.12+ Windows
+   * launcher to the Electron it delegates to.
+   *
+   * Applied at every entry point (explicit, registry, default) rather than in
+   * the spawn alone, so diagnostics name the process that will run instead of
+   * a launcher that cannot answer. A path that is already Electron — every
+   * pre-5.12 install, and macOS/Linux entirely — comes back unchanged.
+   */
+  private helperTargetFor(path: string | undefined): string | undefined {
+    if (path === undefined) return undefined
+    return resolveWindowsLauncherTarget(path, this.platform, this.product.windows.exeBasename) ?? path
   }
 
   /**
@@ -1304,7 +1318,11 @@ export class WorkBuddyAtRestKeyProvider {
           + ` check ${this.product.envVar} or unset it to let the plugin look for the app itself`,
         )
       }
-      return this.explicitPath
+      // An explicit path may still name a 5.12+ launcher — users set this
+      // variable from the Start-menu shortcut, which points at the launcher.
+      // Following it is not a fallback: the launcher and the binary it starts
+      // are one installation, so the choice is honoured, just run correctly.
+      return this.helperTargetFor(this.explicitPath)!
     }
     if (this.discovery === 'none') {
       // A platform without a verified layout: "not configured", never "we
@@ -1329,14 +1347,14 @@ export class WorkBuddyAtRestKeyProvider {
           )
         }
         this.discoveredPath = configured
-        return configured
+        return this.helperTargetFor(configured)!
       }
     }
-    if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) return this.defaultPath
+    if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) return this.helperTargetFor(this.defaultPath)!
     // A previously discovered path is re-checked rather than trusted: the app
     // may have been moved or removed since, and a stale path must not win.
     if (this.discoveredPath !== undefined) {
-      if (isExecutable(this.discoveredPath)) return this.discoveredPath
+      if (isExecutable(this.discoveredPath)) return this.helperTargetFor(this.discoveredPath)!
       this.discoveredPath = undefined
     }
     // Finally, candidate discovery across registry uninstall roots.
@@ -1685,16 +1703,138 @@ interface WindowsCandidateInspection {
 }
 
 /**
+ * The real Electron binary behind a Windows *launcher*, or `undefined` when the
+ * given path is already the Electron itself.
+ *
+ * WorkBuddy 5.12 changed its Windows layout: the installed `WorkBuddy.exe` at
+ * the install root is a small launcher that starts the actual app from
+ * `versions\<version>\<Product>-app.exe`, and it writes `activation-log …`
+ * lines to its own stdout instead of running the arguments it was given. The
+ * key helper therefore got launcher chatter instead of the at-rest payload,
+ * and every credential read failed as "unusable at-rest payload".
+ *
+ * The distinction is made by *layout*, never by file size or product version:
+ * a launcher root has no `version` file and no `resources\app.asar` of its own,
+ * while the directory it delegates to has both — exactly the markers
+ * {@link inspectWindowsElectronCandidate} already requires. Pre-5.12 installs
+ * are flat (their root exe *is* Electron), so they fail the first check and
+ * come back unchanged, byte for byte.
+ *
+ * Every uncertainty resolves to "keep the path we were given": a missing or
+ * unreadable `versions` tree, a half-finished upgrade, or an inner exe that
+ * does not look like Electron leaves the caller with the launcher, which is
+ * still a real binary that can report its own failure. Only a directory that
+ * proves it holds a complete Electron is followed.
+ *
+ * @param electronPath - the binary discovery settled on.
+ * @param platform - host platform; the layout only exists on Windows.
+ * @param exeBasename - the product's own exe name, lower-cased. The launcher
+ *   must be exactly this, so one product's install is never entered through
+ *   the other's name.
+ */
+function resolveWindowsLauncherTarget(
+  electronPath: string,
+  platform: NodeJS.Platform,
+  exeBasename: string,
+): string | undefined {
+  if (platform !== 'win32') return undefined
+  const name = basename(electronPath)
+  if (name.toLowerCase() !== exeBasename) return undefined
+  const installRoot = dirname(electronPath)
+  // A launcher carries neither marker itself; the directory it delegates to
+  // carries both. Checking the launcher first is what keeps a flat install
+  // untouched: it has these markers, so it is already the Electron.
+  if (hasElectronLayout(installRoot)) return undefined
+  const versionsRoot = join(installRoot, 'versions')
+  let entries: string[]
+  try {
+    entries = readdirSync(versionsRoot)
+  } catch {
+    // No versions tree: not this layout. The launcher stays the answer.
+    return undefined
+  }
+  // Highest version first: an interrupted upgrade can leave the previous
+  // release beside the new one, and the running app is the newer of the two.
+  const ordered = entries
+    .filter(entry => WINDOWS_VERSION_DIRECTORY_PATTERN.test(entry))
+    .sort(compareVersionDirectories)
+  const innerName = name.replace(/\.exe$/iu, '') + '-app.exe'
+  for (const version of ordered) {
+    const versionRoot = join(versionsRoot, version)
+    const inner = join(versionRoot, innerName)
+    if (!isExecutable(inner)) continue
+    if (!hasElectronLayout(versionRoot)) continue
+    return inner
+  }
+  return undefined
+}
+
+/**
+ * Whether a directory holds the Electron markers the layout check requires:
+ * a version file and a `resources` directory containing `app.asar`.
+ *
+ * Deliberately the same evidence {@link inspectWindowsElectronCandidate} uses,
+ * so "this is an Electron install" means one thing in this file.
+ */
+function hasElectronLayout(installRoot: string): boolean {
+  try {
+    if (!WINDOWS_ELECTRON_VERSION_PATTERN.test(readFileSync(join(installRoot, 'version'), 'utf8').trim())) return false
+  } catch {
+    return false
+  }
+  try {
+    return readdirSync(join(installRoot, 'resources')).includes('app.asar')
+  } catch {
+    return false
+  }
+}
+
+/** Version directory names the launcher layout uses, e.g. `5.12.2`. */
+const WINDOWS_VERSION_DIRECTORY_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u
+
+/**
+ * Order two version directory names newest-last, without pulling in a semver
+ * dependency: numeric parts compare numerically, and a pre-release suffix
+ * sorts before its release (the usual convention).
+ */
+function compareVersionDirectories(left: string, right: string): number {
+  const [leftCore = '', leftPre] = splitVersion(left)
+  const [rightCore = '', rightPre] = splitVersion(right)
+  const leftParts = leftCore.split('.').map(Number)
+  const rightParts = rightCore.split('.').map(Number)
+  for (let index = 0; index < 3; index += 1) {
+    const difference = (leftParts[index] ?? 0) - (rightParts[index] ?? 0)
+    if (difference !== 0) return difference
+  }
+  if (leftPre === rightPre) return 0
+  if (leftPre === undefined) return 1
+  if (rightPre === undefined) return -1
+  return leftPre.localeCompare(rightPre)
+}
+
+/** Split `1.2.3-rc.1` into its numeric core and optional pre-release suffix. */
+function splitVersion(version: string): [string, string | undefined] {
+  const separator = version.search(/[-+]/u)
+  return separator === -1
+    ? [version, undefined]
+    : [version.slice(0, separator), version.slice(separator + 1)]
+}
+
+/**
  * Validate the known Windows layout for the product's exe. `undefined` is a
  * decidable exclusion; `unresolved` is reserved for errors that prevent
  * checking.
  */
 function inspectWindowsElectronCandidate(
-  electronPath: string,
+  candidatePath: string,
   platform: NodeJS.Platform,
   exeBasename: string,
 ): WindowsCandidateInspection | 'unresolved' | undefined {
-  if (platform !== 'win32' || basename(electronPath).toLowerCase() !== exeBasename) return undefined
+  if (platform !== 'win32' || basename(candidatePath).toLowerCase() !== exeBasename) return undefined
+  // A 5.12+ install root is a launcher, not Electron: follow it to the real
+  // binary before validating, so the layout checks below describe the process
+  // that will actually run. A pre-5.12 flat install resolves to itself.
+  const electronPath = resolveWindowsLauncherTarget(candidatePath, platform, exeBasename) ?? candidatePath
   let binaryStat
   try {
     binaryStat = statSync(electronPath)

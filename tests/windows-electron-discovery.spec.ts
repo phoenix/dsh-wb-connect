@@ -54,6 +54,37 @@ async function windowsCandidate(name = 'WorkBuddy.exe', options: {
   return electronPath
 }
 
+/**
+ * A 5.12+ Windows install: a small `WorkBuddy.exe` launcher at the install
+ * root that forwards to the real Electron under `versions/<version>/`.
+ *
+ * This is the layout the app switched to, and the reason for the launcher
+ * handling: the root exe does not run `-e` itself, it starts a child and
+ * writes `activation-log` lines to stdout, so spawning it yields no payload.
+ */
+async function versionedWindowsCandidate(options: {
+  installRoot?: string
+  launcherName?: string
+  versionDir?: string
+  innerExe?: string | false
+  innerVersionFile?: boolean
+} = {}): Promise<{ launcher: string, inner: string }> {
+  const installRoot = options.installRoot ?? join(root, 'Versioned')
+  const versionDir = options.versionDir ?? '5.12.2'
+  const launcherName = options.launcherName ?? 'WorkBuddy.exe'
+  const launcher = join(installRoot, launcherName)
+  const innerRoot = join(installRoot, 'versions', versionDir)
+  const innerName = launcherName.replace(/\.exe$/iu, '') + '-app.exe'
+  const inner = join(innerRoot, options.innerExe === false ? 'nothing.exe' : options.innerExe ?? innerName)
+  await mkdir(installRoot, { recursive: true })
+  await writeFile(launcher, 'launcher\n', { mode: 0o755 })
+  await mkdir(join(innerRoot, 'resources'), { recursive: true })
+  await writeFile(inner, '#!/bin/sh\n', { mode: 0o755 })
+  if (options.innerVersionFile !== false) await writeFile(join(innerRoot, 'version'), '37.10.3-43')
+  await writeFile(join(innerRoot, 'resources', 'app.asar'), '')
+  return { launcher, inner }
+}
+
 function registryOutput(entries: readonly { name: string, icon: string, installLocation?: string }[]): string {
   return entries.map((entry, index) => [
     `HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{TEST-${String(index)}}`,
@@ -328,6 +359,118 @@ describe('Windows default and registry discovery', () => {
     ])
     const keyProvider = provider(fakeWindowsTools(output))
     await expect(keyProvider.protectorKeyFor([KEY_ID])).rejects.toMatchObject({ reasonCode: 'electron-binary-not-found' })
+  })
+})
+
+describe('Windows versioned layout (5.12+ launcher)', () => {
+  it('runs the real Electron inside versions/<version>, not the root launcher', async () => {
+    // The regression this fixes: from 5.12 the root WorkBuddy.exe only starts a
+    // child and prints `activation-log` lines, so spawning it returns no
+    // payload and every credential read fails as an unusable at-rest payload.
+    const { launcher, inner } = await versionedWindowsCandidate()
+    const spawn = vi.fn(async (path: string) => {
+      // The launcher never yields a payload; only the inner exe does.
+      return path === inner ? PAYLOAD_TEXT : 'activation-log launch version=5.12.2 pendingRevision=0\n'
+    })
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      defaultElectronPath: launcher,
+      readWindowsUserEnv: () => undefined,
+      spawnHelper: spawn,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(spawn).toHaveBeenCalledWith(inner)
+    expect(keyProvider.helperPath()).toBe(inner)
+  })
+
+  it('leaves a pre-5.12 flat install byte-for-byte alone', async () => {
+    // Compatibility: the old layout has no versions directory, and its own exe
+    // is the Electron binary. Nothing may be rewritten.
+    const candidate = await windowsCandidate()
+    const spawn = vi.fn(async () => PAYLOAD_TEXT)
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      defaultElectronPath: candidate,
+      readWindowsUserEnv: () => undefined,
+      spawnHelper: spawn,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(spawn).toHaveBeenCalledWith(candidate)
+    expect(keyProvider.helperPath()).toBe(candidate)
+  })
+
+  it('resolves a versioned install found through the uninstall registry', async () => {
+    const { launcher, inner } = await versionedWindowsCandidate()
+    const spawn = vi.fn(async () => PAYLOAD_TEXT)
+    const withSpawn = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      defaultElectronPath: join(root, 'missing', 'WorkBuddy.exe'),
+      readWindowsUserEnv: () => undefined,
+      windowsTools: fakeWindowsTools(registryOutput([
+        { name: 'WorkBuddy 5.12.2', icon: `"${launcher},0"` },
+      ])),
+      spawnHelper: spawn,
+    })
+    await expect(withSpawn.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(spawn).toHaveBeenCalledWith(inner)
+    expect(withSpawn.helperPath()).toBe(inner)
+  })
+
+  it('falls back to the launcher itself when the versioned inner exe is missing', async () => {
+    // A half-written upgrade must not turn into "the app is gone": the launcher
+    // still exists, so it stays the answer and the failure is reported by the
+    // spawn rather than as a not-found.
+    const { launcher } = await versionedWindowsCandidate({ innerExe: false })
+    const spawn = vi.fn(async () => PAYLOAD_TEXT)
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      defaultElectronPath: launcher,
+      readWindowsUserEnv: () => undefined,
+      spawnHelper: spawn,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(spawn).toHaveBeenCalledWith(launcher)
+    expect(keyProvider.helperPath()).toBe(launcher)
+  })
+
+  it('ignores a versioned inner exe that fails the Electron layout check', async () => {
+    const { launcher } = await versionedWindowsCandidate({ innerVersionFile: false })
+    const spawn = vi.fn(async () => PAYLOAD_TEXT)
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      defaultElectronPath: launcher,
+      readWindowsUserEnv: () => undefined,
+      spawnHelper: spawn,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(spawn).toHaveBeenCalledWith(launcher)
+  })
+
+  it('does not follow the launcher for the other product\'s binary name', async () => {
+    // Product identity stays the basename: a WorkBuddy AI install must never be
+    // entered through this path, so its own name resolves normally.
+    const ai = await versionedWindowsCandidate({ launcherName: 'WorkBuddyAI.exe' })
+    const spawn = vi.fn(async () => PAYLOAD_TEXT)
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(AI_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      defaultElectronPath: ai.launcher,
+      readWindowsUserEnv: () => undefined,
+      spawnHelper: spawn,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(spawn).toHaveBeenCalledWith(ai.inner)
   })
 })
 

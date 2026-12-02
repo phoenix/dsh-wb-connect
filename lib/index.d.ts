@@ -947,6 +947,16 @@ declare class WorkBuddyAtRestKeyProvider {
    */
   helperPath(): string | undefined;
   /**
+   * The binary a resolved path actually runs, following a 5.12+ Windows
+   * launcher to the Electron it delegates to.
+   *
+   * Applied at every entry point (explicit, registry, default) rather than in
+   * the spawn alone, so diagnostics name the process that will run instead of
+   * a launcher that cannot answer. A path that is already Electron — every
+   * pre-5.12 install, and macOS/Linux entirely — comes back unchanged.
+   */
+  private helperTargetFor;
+  /**
    * A protector key matching one of the requested envelope key ids. The first
    * id the cache answers wins; otherwise one spawn resolves the current key,
    * which must match a request — a mismatch means the envelopes were sealed by
