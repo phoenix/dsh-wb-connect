@@ -349,11 +349,11 @@ export function memoryJournalTool(deps: ToolDeps) {
       '标题一句话说清做了什么，能压到 40 字就别写 60 字。',
       '标题已经说清了就不要写 body——大部分工作就是这样。',
       'body 只写标题装不下的：为什么这么选、什么还没解决、下次怎么绕开。没有就别给，空 body 是正常的。',
-      // The compression rules live here and nowhere else: this description
-      // rides along with every step, so a second copy in the injected checklist
-      // would spend the same tokens twice and drift from this one.
-      '省字数规则（写日志和写记忆同一套）：',
-      densityRules('  '),
+      // Joined with '' like the rest of this block, so the rules carry their own
+      // line breaks: without them the indented block glues onto the sentence
+      // above and onto the one below, and the model reads it as one long line.
+      '省字数规则（写日志和写记忆同一套）：\n',
+      `${densityRules('  ')}\n`,
       '一条日志记一件事。当天几件不相干的工作就分开写几条，不要合并成一个大条目。',
       '实质工作包括：新建或改造功能、修 bug、重构、出文档或报告、选定了技术方案、用户交代了项目约定。',
       '执行脚本时踩了自己能避免的坑（参数用错、路径拼错、编码假设错、命令在目标平台不通用）也要记一条；',
