@@ -175,8 +175,18 @@ export function memoryUpdateTool(deps: ToolDeps) {
       'scope 决定写进哪个文件：\n',
       '  user —— 跨项目稳定的偏好，以及只在本机成立的环境事实（条目里注明是哪台机器）；\n',
       '  project —— 当前项目的长期约定；\n',
-      '  brain —— 排障结论、决策理由、关键成果等值得长期沉淀的知识。',
-      '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。',
+      '  brain —— 排障结论、决策理由、关键成果等值得长期沉淀的知识。\n',
+      '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。\n',
+      // The machine field's rule has to be stated here, not only in its own
+      // parameter doc: the model decides scope and machine together, and a
+      // parameter hint alone left it to discover the field. It also has to match
+      // what the code actually does, or the model reasons from a wrong model.
+      // Only brain writes reach the knowledge base, and only there does a tag
+      // exist; user/project writes are local files whose location already says
+      // which machine they live on.
+      'machine 字段只对 scope=brain 有意义（只有 brain 写进知识库做标签）：事实本身只对某台机器成立时才填；\n',
+      '  通用结论、跨机器都成立的做法一律不填——盖了机器名会让人以为它只适用那台机器。\n',
+      '  写进 user 或 project 是本地文件，文件本身就在某台机器上，不要为了标机器而改 scope。\n',
       // Mechanics only. The budget is a failure mode the caller hits mid-write,
       // and the composition rules are injected as 【日志和记忆提炼规则】.
       'user 上限 2200、project 上限 4000 字符（按字符不按字节）；超限整批写入被拒，不会部分写入。',
@@ -192,7 +202,7 @@ export function memoryUpdateTool(deps: ToolDeps) {
       evidence: { type: 'string', description: '简要依据' },
       machine: {
         type: 'string',
-        description: '仅当这条事实只对某台机器成立时填机器名（如 家里机/公司机）；通用知识不要填',
+        description: '仅 scope=brain 时使用：这条知识只对某台机器成立才填机器名（如 家里机/公司机）；通用知识不要填',
       },
     },
     output: {

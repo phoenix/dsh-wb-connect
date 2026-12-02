@@ -84,6 +84,27 @@ describe('memory_journal write', () => {
     }
   })
 
+  it('says when the machine field applies, matching where tags are written', async () => {
+    const root = scratch()
+    const update = memoryUpdateTool({
+      store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
+      logger: { warn: vi.fn(), info: vi.fn() },
+      projectRoot: root,
+    })
+    // Only a brain write reaches the knowledge base, and only there does a
+    // `machine:` tag exist — `user` and `project` are local files whose location
+    // already says which machine they live on. Telling the model otherwise sends
+    // it looking for a tag that is never written.
+    expect(update.description).toContain('machine')
+    expect(update.description).toContain('只对某台机器成立')
+    expect(update.description).toContain('scope=brain')
+    expect(update.description).toContain('本地文件')
+    // The parameter hint must draw the same line as the description above.
+    const machineSchema = (update.parameters as { properties: Record<string, { description?: string }> })
+      .properties.machine
+    expect(String(machineSchema?.description)).toContain('scope=brain')
+  })
+
   it('cuts an oversized body and says so instead of storing it whole', async () => {
     const root = scratch()
     const value = await call(root, { action: 'write', title: '超长', body: 'x'.repeat(2000) })

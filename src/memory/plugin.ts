@@ -563,10 +563,12 @@ export function userMemoryRoot(env: NodeJS.ProcessEnv, home: string = homedir())
  * @param candidate - the candidate to apply.
  * @param evidence - the turn it came from.
  */
-async function applyCandidate(
+export async function applyCandidate(
   store: HotStore,
   brain: BrainMemoryPort | undefined,
   candidate: MemoryCandidate,
+  // Kept for the `apply` contract: the runner passes the turn's evidence with
+  // every candidate. Brain writes deliberately ignore it — see below.
   evidence: TurnEvidence,
 ): Promise<void> {
   if (candidate.scope === 'brain') {
@@ -575,7 +577,12 @@ async function applyCandidate(
       text: candidate.text,
       scope: 'brain',
       kind: candidate.kind ?? 'note',
-      ...(evidence.machine === '' ? {} : { machine: evidence.machine }),
+      // Only what the extractor explicitly decided. Forwarding the writer's own
+      // host name here stamped every automatic brain fact with a machine, which
+      // made a general conclusion read as machine-specific — the exact failure
+      // `brainTags` was changed to prevent. The turn's machine is context for
+      // the extractor's judgement, not a default for its output.
+      ...(candidate.machine === undefined ? {} : { machine: candidate.machine }),
     })
     if (!outcome.accepted) throw new Error(outcome.detail)
     return
