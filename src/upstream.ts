@@ -253,6 +253,33 @@ const EFFORT_VALUES: readonly WorkBuddyEffort[] = ['low', 'medium', 'high', 'xhi
 /** Promotional badge keys the upstream tags carry, minus their color suffix. */
 const BADGE_PREFIX = 'badge:'
 
+/**
+ * The User-Agent that reads the catalog as the WorkBuddy app does.
+ *
+ * The gateway answers `/v3/config` differently per client identity, and the two
+ * answers are not just reordered — the CLI channel's is a **strict subset** of
+ * the app channel's (measured 2026-12-02 on the CN gateway, same account, same
+ * minute):
+ *
+ * | | CLI channel | app channel |
+ * |---|---|---|
+ * | `models` | 37 | 57 |
+ * | `cli` roster | 18 | 19 |
+ * | `modelPromotions` | 1 (an expired one) | 6 |
+ * | `step-5`'s `supportedEfforts` | `low/medium/high` | all five |
+ *
+ * So reading it as the bare CLI is what made the plugin's card disagree with
+ * the desktop app on *both* the promotion badges and a model's selectable
+ * thinking levels. The promotion feed is published only to the app identity.
+ *
+ * Both tokens matter: dropping the trailing `CLI/<v> CodeBuddy/<v>` segment
+ * yields the app's *internal* roster (40 models, no `step-5` at all), and an
+ * Electron-shaped UA yields an empty document. Only the hybrid — the app
+ * product token followed by the CLI one — selects the union the desktop app
+ * itself displays. Verified against three spellings on 2026-12-02.
+ */
+const PRODUCT_UA = 'WorkBuddy/5.12.2 WorkBuddy/5.12.2 CLI/2.63.2'
+
 /** Parse the upstream `reasoning` object into {@link WorkBuddyModelReasoning}. */
 function resolveUpstreamReasoning(wrapped: Record<string, unknown>): { reasoning: WorkBuddyModelReasoning } {
   const supports = wrapped['supportsReasoning'] === true
@@ -1078,7 +1105,14 @@ export class WorkBuddyUpstreamClient {
         Origin: originReferer(credential),
         Referer: `${originReferer(credential)}/`,
         ...international ? { 'X-Requested-With': 'XMLHttpRequest', 'X-Product': 'SaaS' } : identityHeaders(credential),
-        'User-Agent': appVersion === undefined ? CLIENT_UA : appUserAgent(appVersion.version),
+        // The APP channel, not the bare CLI one: the CLI answer is a strict
+        // subset of it (see `PRODUCT_UA`), and reading it was what made the
+        // plugin's roster, thinking levels and promotion badges disagree with
+        // the desktop app. The international variant keeps its own app UA —
+        // there is no CLI identity there to combine with.
+        'User-Agent': international
+          ? appVersion === undefined ? CLIENT_UA : appUserAgent(appVersion.version)
+          : PRODUCT_UA,
       },
       signal: signal === undefined
         ? AbortSignal.timeout(JSON_TIMEOUT_MS)
@@ -1506,6 +1540,14 @@ export function parseModelCatalog(
     if (cliIds === undefined || cliIds.length === 0) {
       throw new Error('workbuddy model catalog lists no cli agent models')
     }
+    // `modelPromotions` sits beside `models` in BOTH regions' product documents,
+    // so the promotions cost no extra request. It used to be parsed only for the
+    // international variant, on the belief that only that document carried it —
+    // which is why a CN account's card showed no promotion badge while its
+    // desktop app showed several. The feed is absent only from the CLI channel's
+    // answer, and the client no longer reads the document as that channel (see
+    // `PRODUCT_UA`).
+    const promotions = data['modelPromotions']
     const byId = new Map<string, WorkBuddyUpstreamModel>()
     for (const model of rawModels) {
       if (typeof model !== 'object' || model === null) continue
@@ -1515,6 +1557,7 @@ export function parseModelCatalog(
       const input = typeof wrapped['maxInputTokens'] === 'number' ? wrapped['maxInputTokens'] : 0
       const output = typeof wrapped['maxOutputTokens'] === 'number' ? wrapped['maxOutputTokens'] : 0
       if (input <= 0 || output <= 0) continue
+      const rowPromotions = parsePromotions(promotions, id)
       byId.set(id, {
         id,
         name: typeof wrapped['name'] === 'string' && wrapped['name'] !== '' ? wrapped['name'] : id,
@@ -1526,8 +1569,12 @@ export function parseModelCatalog(
           maxInputTokens: input,
           supportedContextWindows: isObject(wrapped['contextWindow']) && Array.isArray(wrapped['contextWindow']['supportedLengths'])
             ? wrapped['contextWindow']['supportedLengths'].filter(positive) : [],
-          promotions: parsePromotions(data['modelPromotions'], id),
         } : {}),
+        // Only when the feed names this model, so a row without a promotion
+        // stays byte-identical to what the document said. An empty array would
+        // be a second spelling of "none" and every consumer would have to know
+        // both.
+        ...rowPromotions.length === 0 ? {} : { promotions: rowPromotions },
         maxTokens: output,
         supportsImages: wrapped['supportsImages'] === true && wrapped['disabledMultimodal'] !== true,
         ...resolveUpstreamReasoning(wrapped),
@@ -1579,51 +1626,310 @@ function disambiguateDisplayNames(models: readonly WorkBuddyUpstreamModel[]): re
 /**
  * One verified promotion entry.
  *
- * Only the shape actually observed in the international App document is
- * modelled — an enabled, time-boxed, `displayMode: "replace"` discount. An
- * entry that does not match is dropped rather than guessed at: rendering a
+ * The shapes modelled are the ones observed on both endpoints. Two axes are
+ * independent, and an earlier version conflated them — it required a
+ * `displayMode: "replace"` discount AND an absolute window, so every entry
+ * that had only one of the two was silently dropped:
+ *
+ * - **When it runs.** An absolute lifetime (`validFrom`/`validUntil`), a set of
+ *   daily wall-clock windows (`schedule.daily`, e.g. the CN night hours
+ *   `23:00`–`7:50` in `Asia/Shanghai`), both, or neither.
+ * - **Whether it changes the price.** A factor scales (or replaces) the rate;
+ *   an entry with no readable discount is a LABEL only and must not touch it.
+ *
+ * The CN feed needs both. `glm-5.2` is published as a PAIR of entries: the
+ * night one carries `factor: 0.5` plus the night hours, and a second daytime
+ * entry carries the same `夜间折扣` badge and no discount at all — so the badge
+ * stands all day while the price only drops at night. `deepseek-v4.1-flash` is
+ * named by an entry with night hours and NO discount object whatsoever: the
+ * upstream says "this model has a night discount" without publishing the
+ * discounted figure, and the honest reading is a badge, not an invented price.
+ *
+ * An entry that cannot be read is dropped rather than guessed at: rendering a
  * discount the plugin does not understand could understate what the user pays.
  */
 export interface WorkBuddyPromotion {
-  /** Window start, epoch ms, parsed from the document's offset timestamp. */
-  start: number
-  /** Window end, epoch ms. */
-  end: number
-  /** Badge text as the upstream wrote it, e.g. `Free now`. */
+  /**
+   * Absolute lifetime start, epoch ms; absent means "not before anything".
+   *
+   * Deliberately optional rather than `NaN`: a daily-only campaign has no
+   * lifetime at all, and inventing one would make `now >= start && now < end`
+   * decide an expiry the upstream never stated.
+   */
+  start?: number
+  /** Absolute lifetime end, epoch ms; absent means "no stated end". */
+  end?: number
+  /**
+   * Daily wall-clock windows, written in {@link timezone}.
+   *
+   * Absent means the campaign runs whenever its absolute lifetime holds — NOT
+   * "unknown". A published-but-unreadable list is a different thing and is
+   * modelled by {@link dailyUnusable}.
+   */
+  daily?: readonly WorkBuddyPromotionWindow[]
+  /** The IANA zone {@link daily} is written in ("Asia/Shanghai" on CN). */
+  timezone?: string
+  /**
+   * The upstream published `daily` but not one window could be read.
+   *
+   * Kept apart from "no `daily`" on purpose: treating an unreadable schedule as
+   * a 24-hour campaign would light a night-only badge around the clock, which
+   * is the one direction that overstates the offer. Such an entry therefore
+   * never counts as running.
+   */
+  dailyUnusable?: true
+  /** Badge text as the upstream wrote it, e.g. `Free now` or `夜间折扣`. */
   label: string
-  /** Multiplier applied to the model's rate; `0` replaces it outright. */
-  factor: number
+  /**
+   * The badge belongs to the running period only and must disappear outside it.
+   *
+   * Absent means the badge STANDS for as long as the promotion lasts, while the
+   * daily window governs only the discount — the CNY night-discount pairs rely
+   * on exactly that distinction.
+   */
+  activeOnly?: true
+  /**
+   * Multiplier applied to the model's rate; `0` replaces it outright.
+   *
+   * Absent when the entry is a label only (no readable discount). Never
+   * defaulted to `1`: "no price change stated" and "price unchanged" are
+   * different claims, and only the first one is what the upstream said.
+   */
+  factor?: number
   /** Higher wins when several promotions cover one model. */
   priority: number
 }
 
-/** Extract the promotions covering `model` from the `modelPromotions` array. */
+/** One daily window, as wall-clock times in the promotion's zone. */
+export interface WorkBuddyPromotionWindow {
+  /** `'HH:mm'`, inclusive. */
+  start: string
+  /** `'HH:mm'`, exclusive; at or before {@link start} means it crosses midnight. */
+  end: string
+}
+
+/** `'HH:mm'` → minutes since midnight, or undefined for anything unrecognized. */
+function minutesOfClock(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined
+  const match = /^(\d{1,2}):(\d{2})$/u.exec(value.trim())
+  if (match === null) return undefined
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return undefined
+  if (minutes > 59 || hours > 23) return undefined
+  return hours * 60 + minutes
+}
+
+/** A trimmed, non-empty string, or undefined. */
+function trimmed(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+/**
+ * Read a multiplier out of the upstream's `discountedCredits` string.
+ *
+ * The unit is glued onto the value ("0x", "0.06x", "0.50x"), so `Number()` is
+ * not enough — it yields `NaN`. `factor` is used only as a fallback, and the
+ * string wins when both exist because it is the figure the user is charged.
+ */
+function multiplierOfCredits(value: unknown): number | undefined {
+  const raw = trimmed(value)
+  if (raw === undefined) return undefined
+  const stripped = raw.replace(/x$/iu, '').trim()
+  if (stripped === '') return undefined
+  const parsed = Number(stripped)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
+}
+
+/**
+ * The `schedule.daily` list, as windows this plugin can evaluate.
+ *
+ * A window whose endpoints are not clock times is dropped rather than guessed
+ * at, and dropping ALL of them is reported separately (see
+ * {@link WorkBuddyPromotion.dailyUnusable}) so the entry cannot be mistaken for
+ * a 24-hour campaign.
+ */
+function parseDailyWindows(value: unknown): readonly WorkBuddyPromotionWindow[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const windows: WorkBuddyPromotionWindow[] = []
+  for (const entry of value) {
+    if (!isObject(entry)) continue
+    const start = trimmed(entry['start'])
+    const end = trimmed(entry['end'])
+    if (start === undefined || end === undefined) continue
+    if (minutesOfClock(start) === undefined || minutesOfClock(end) === undefined) continue
+    windows.push({ start, end })
+  }
+  return windows.length === 0 ? undefined : windows
+}
+
+/** One upstream `schedule` → the temporal half of {@link WorkBuddyPromotion}. */
+function parsePromotionSchedule(
+  value: unknown,
+): Pick<WorkBuddyPromotion, 'start' | 'end' | 'daily' | 'timezone' | 'dailyUnusable'> | undefined {
+  if (!isObject(value)) return undefined
+  const start = typeof value['validFrom'] === 'string' ? Date.parse(value['validFrom']) : Number.NaN
+  const end = typeof value['validUntil'] === 'string' ? Date.parse(value['validUntil']) : Number.NaN
+  const timezone = trimmed(value['timezone'])
+  const daily = parseDailyWindows(value['daily'])
+  // Published but nothing readable: a parse failure, not "no hours".
+  const dailyUnusable = daily === undefined && Array.isArray(value['daily']) && value['daily'].length > 0
+  const usableStart = Number.isFinite(start) ? start : undefined
+  const usableEnd = Number.isFinite(end) ? end : undefined
+  if (usableStart === undefined && usableEnd === undefined && daily === undefined && !dailyUnusable) {
+    return undefined
+  }
+  return {
+    ...usableStart === undefined ? {} : { start: usableStart },
+    ...usableEnd === undefined ? {} : { end: usableEnd },
+    ...daily === undefined ? {} : { daily },
+    ...timezone === undefined ? {} : { timezone },
+    ...dailyUnusable ? { dailyUnusable: true as const } : {},
+  }
+}
+
+/**
+ * One `discount` object → the multiplier and whether the badge is period-bound.
+ *
+ * BOTH observed display modes mean "the discounted figure is what you pay" and
+ * differ only in whether the old price is also painted, which this plugin never
+ * does (one number per row) — so both are honoured identically. Requiring
+ * `replace` alone is what silently dropped every CN night discount: those are
+ * spelled `strikethrough`.
+ *
+ * An entry with a `discount` but no readable multiplier and no recognized
+ * display mode yields nothing, so the caller keeps its catalog price.
+ */
+function parsePromotionDiscount(value: unknown): number | undefined {
+  if (!isObject(value)) return undefined
+  const displayMode = value['displayMode']
+  const recognized = displayMode === 'replace' || displayMode === 'strikethrough'
+  const factor = multiplierOfCredits(value['discountedCredits'])
+    ?? (typeof value['factor'] === 'number' && Number.isFinite(value['factor']) && value['factor'] >= 0
+      ? value['factor']
+      : undefined)
+  if (factor === undefined) return undefined
+  // `displayMode` is required: without it the upstream has not said how to read
+  // the figure, and guessing "replace" would change a price on a guess.
+  return recognized ? factor : undefined
+}
+
+/**
+ * Extract the promotions covering `model` from the `modelPromotions` array.
+ *
+ * Every parsed entry rides along UNRESOLVED, so the badge is chosen against the
+ * clock at render time ({@link modelWithCurrentPromotion}). Resolving here would
+ * freeze the answer at fetch time — a night badge read at 22:59 would still
+ * claim the night at 08:00 the next morning.
+ */
 function parsePromotions(value: unknown, model: string): WorkBuddyPromotion[] {
   if (!Array.isArray(value)) return []
   return value.flatMap(item => {
-    if (!isObject(item) || item['enabled'] !== true) return []
+    if (!isObject(item)) return []
+    // Absent `enabled` means enabled: the upstream writes the field only to
+    // turn an entry off.
+    if (item['enabled'] === false) return []
     const modelIds = item['modelIds']
     if (!Array.isArray(modelIds) || !modelIds.includes(model)) return []
-    const schedule = item['schedule']
-    const discount = item['discount']
     const badge = item['badge']
-    if (!isObject(schedule) || !isObject(discount) || !isObject(badge)) return []
-    // Only a replacement discount has an unambiguous display rule; any other
-    // display mode is left to the upstream's own client.
-    if (discount['displayMode'] !== 'replace') return []
-    const start = typeof schedule['validFrom'] === 'string' ? Date.parse(schedule['validFrom']) : Number.NaN
-    const end = typeof schedule['validUntil'] === 'string' ? Date.parse(schedule['validUntil']) : Number.NaN
-    const factor = discount['factor']
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return []
-    if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 0) return []
+    if (!isObject(badge)) return []
+    // A label is what gets drawn. Entries without one are not promotions — the
+    // same array also carries image/video model rows that have no `badge`.
+    const label = trimmed(badge['label']) ?? trimmed(badge['labelEn'])
+      ?? trimmed(badge['shortLabel']) ?? trimmed(badge['shortLabelEn'])
+    if (label === undefined) return []
     return [{
-      start,
-      end,
-      factor,
-      label: typeof badge['label'] === 'string' ? badge['label'] : '',
+      ...parsePromotionSchedule(item['schedule']) ?? {},
+      label,
+      ...badge['display'] === 'activeOnly' ? { activeOnly: true as const } : {},
+      ...parsePromotionDiscount(item['discount']) === undefined
+        ? {}
+        : { factor: parsePromotionDiscount(item['discount'])! },
       priority: typeof item['priority'] === 'number' && Number.isFinite(item['priority']) ? item['priority'] : 0,
     }]
   })
+}
+
+/**
+ * Minutes since local midnight in `timeZone` at `nowMs`.
+ *
+ * The upstream writes its daily windows in the zone IT names (`Asia/Shanghai`
+ * on CN), and the user's own clock is not necessarily in that zone — reading
+ * the hours against the machine's local time would light a night badge at the
+ * wrong hour for anyone outside China. An unusable zone falls back to UTC
+ * rather than throwing: a badge that cannot be placed is a missing badge, not a
+ * broken card.
+ */
+function zonedMinutes(nowMs: number, timeZone: string | undefined): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone ?? 'UTC',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(nowMs))
+    const hour = Number(parts.find(part => part.type === 'hour')?.value ?? '0')
+    const minute = Number(parts.find(part => part.type === 'minute')?.value ?? '0')
+    return Number.isFinite(hour) && Number.isFinite(minute) ? hour * 60 + minute : 0
+  } catch {
+    return 0
+  }
+}
+
+/** Whether `nowMinutes` falls inside any of the daily windows. */
+function withinDailyWindows(windows: readonly WorkBuddyPromotionWindow[], nowMinutes: number): boolean {
+  return windows.some(window => {
+    const start = minutesOfClock(window.start)
+    const end = minutesOfClock(window.end)
+    if (start === undefined || end === undefined) return false
+    // Equal endpoints are a 24-HOUR window, not an empty one: the start is
+    // inclusive and the end exclusive, so beginning and ending at the same
+    // clock time covers the whole day.
+    if (start === end) return true
+    if (end > start) return nowMinutes >= start && nowMinutes < end
+    // Crossing midnight — the observed CN night window is 23:00–7:50.
+    return nowMinutes >= start || nowMinutes < end
+  })
+}
+
+/**
+ * Whether the promotion's own lifetime covers `nowMs`.
+ *
+ * The lifetime gates everything on its own: a promotion that has ended must
+ * stop advertising itself, whatever its daily hours say.
+ */
+function withinLifetime(promotion: WorkBuddyPromotion, nowMs: number): boolean {
+  if (promotion.start !== undefined && nowMs < promotion.start) return false
+  if (promotion.end !== undefined && nowMs >= promotion.end) return false
+  return true
+}
+
+/**
+ * Whether the promotion is RUNNING at `nowMs` — lifetime AND daily hours.
+ *
+ * A schedule whose `daily` was published but could not be parsed is never
+ * running: assuming "always" is the one guess that overstates the offer.
+ */
+function promotionRunsAt(promotion: WorkBuddyPromotion, nowMs: number): boolean {
+  if (!withinLifetime(promotion, nowMs)) return false
+  if (promotion.dailyUnusable === true) return false
+  if (promotion.daily === undefined || promotion.daily.length === 0) return true
+  return withinDailyWindows(promotion.daily, zonedMinutes(nowMs, promotion.timezone))
+}
+
+/**
+ * Whether the promotion's BADGE stands at `nowMs`, even outside its hours.
+ *
+ * This is the daytime half of the CN night-discount pairs: the badge describes
+ * the model for as long as the promotion lasts, while the hours govern only the
+ * discount. An entry the upstream marked `activeOnly` opts out — that badge
+ * belongs to the running period and must disappear with it.
+ */
+function promotionStandsAt(promotion: WorkBuddyPromotion, nowMs: number): boolean {
+  if (promotion.activeOnly === true) return false
+  if (!withinLifetime(promotion, nowMs)) return false
+  // Hours that could not be read never justify a standing badge.
+  return promotion.dailyUnusable !== true
 }
 
 /**
@@ -1638,13 +1944,27 @@ function parsePromotions(value: unknown, model: string): WorkBuddyPromotion[] {
  * Non-destructive: the model's own `credits` and `badges` are the base, and the
  * promotion is layered onto a copy. A model with no live promotion is returned
  * as-is, so the common case allocates nothing.
+ *
+ * Two facts are derived SEPARATELY, because the upstream separates them: which
+ * badge to draw and whether the price moves. `glm-5.2` is the live proof — its
+ * daytime entry carries the same `夜间折扣` badge with no discount, so the badge
+ * stands while the price does not move; only the night entry (the one with a
+ * factor) scales the rate. Conflating the two is what produced a "night
+ * discount" badge next to a full price.
  */
 export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = Date.now()): WorkBuddyUpstreamModel {
   if (model.promotions === undefined || model.promotions.length === 0) return model
-  const promotion = [...model.promotions]
-    .sort((a, b) => b.priority - a.priority)
-    .find(candidate => now >= candidate.start && now < candidate.end)
-  if (promotion === undefined) {
+  const byPriority = [...model.promotions].sort((a, b) => b.priority - a.priority)
+  // The BADGE: a running promotion first, then a standing one whose lifetime
+  // still holds. A standing entry is what keeps "夜间折扣" visible during the
+  // day, when the discount itself is not running.
+  const badgePromotion = byPriority.find(candidate => promotionRunsAt(candidate, now))
+    ?? byPriority.find(candidate => promotionStandsAt(candidate, now))
+  // The PRICE: only a RUNNING promotion that states a factor may move it. A
+  // standing badge outside its hours must not discount anything.
+  const pricePromotion = byPriority.find(candidate =>
+    candidate.factor !== undefined && promotionRunsAt(candidate, now))
+  if (badgePromotion === undefined && pricePromotion === undefined) {
     // This row arrives with promotions attached, but none is in force now. The
     // catalog is cached for the process's life, so the rate baked into the row
     // was read while a promotion *was* active — the upstream writes the
@@ -1657,9 +1977,14 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
     // is to stop asserting one: the rate is dropped and any promo badge
     // removed. `rateUnknown` marks it so the card can say the price needs a
     // refresh rather than implying the model is free.
+    // Only an entry that STATES a price change can have baked one into the row.
+    // `factor` is optional since the CN feed ships label-only entries, so a
+    // missing factor means "no price claim" — testing `factor !== 1` would read
+    // that absence as a discount and withhold a perfectly good rate. A factor of
+    // exactly 1 is likewise no claim (it multiplies by one).
     const derivedFromPromotion = model.billing?.free === true
       || (model.billing?.badges?.length ?? 0) > 0
-      || model.promotions.some(candidate => candidate.factor !== 1)
+      || model.promotions.some(candidate => candidate.factor !== undefined && candidate.factor !== 1)
     if (!derivedFromPromotion) return model
     return {
       ...model,
@@ -1668,6 +1993,20 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
         rateUnknown: true,
       },
     }
+  }
+  // A label-only promotion (no readable discount, or one that is not running)
+  // still lights the badge — it just leaves the price alone.
+  const promotion = pricePromotion ?? badgePromotion!
+  const badges = badgePromotion === undefined || badgePromotion.label === ''
+    ? model.billing?.badges ?? []
+    : [
+        ...(model.billing?.badges ?? []),
+        ...(model.billing?.badges ?? []).includes(badgePromotion.label) ? [] : [badgePromotion.label],
+      ]
+  if (promotion.factor === undefined) {
+    return badges === model.billing?.badges
+      ? model
+      : { ...model, billing: { ...model.billing, free: model.billing?.free === true, badges } }
   }
   const rate = normalizeCredits(model.billing?.credits)
   const original = rate !== undefined && rate.startsWith('x') ? Number(rate.slice(1)) : Number.NaN
@@ -1682,10 +2021,7 @@ export function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now = D
       ...model.billing,
       credits: `x${value.toFixed(2)}`,
       free: value === 0,
-      badges: [
-        ...(model.billing?.badges ?? []),
-        ...promotion.label === '' ? [] : [promotion.label],
-      ],
+      badges,
     },
   }
 }

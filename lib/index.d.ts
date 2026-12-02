@@ -640,22 +640,85 @@ declare function parseModelCatalog(data: Record<string, unknown>, international?
 /**
  * One verified promotion entry.
  *
- * Only the shape actually observed in the international App document is
- * modelled — an enabled, time-boxed, `displayMode: "replace"` discount. An
- * entry that does not match is dropped rather than guessed at: rendering a
+ * The shapes modelled are the ones observed on both endpoints. Two axes are
+ * independent, and an earlier version conflated them — it required a
+ * `displayMode: "replace"` discount AND an absolute window, so every entry
+ * that had only one of the two was silently dropped:
+ *
+ * - **When it runs.** An absolute lifetime (`validFrom`/`validUntil`), a set of
+ *   daily wall-clock windows (`schedule.daily`, e.g. the CN night hours
+ *   `23:00`–`7:50` in `Asia/Shanghai`), both, or neither.
+ * - **Whether it changes the price.** A factor scales (or replaces) the rate;
+ *   an entry with no readable discount is a LABEL only and must not touch it.
+ *
+ * The CN feed needs both. `glm-5.2` is published as a PAIR of entries: the
+ * night one carries `factor: 0.5` plus the night hours, and a second daytime
+ * entry carries the same `夜间折扣` badge and no discount at all — so the badge
+ * stands all day while the price only drops at night. `deepseek-v4.1-flash` is
+ * named by an entry with night hours and NO discount object whatsoever: the
+ * upstream says "this model has a night discount" without publishing the
+ * discounted figure, and the honest reading is a badge, not an invented price.
+ *
+ * An entry that cannot be read is dropped rather than guessed at: rendering a
  * discount the plugin does not understand could understate what the user pays.
  */
 interface WorkBuddyPromotion {
-  /** Window start, epoch ms, parsed from the document's offset timestamp. */
-  start: number;
-  /** Window end, epoch ms. */
-  end: number;
-  /** Badge text as the upstream wrote it, e.g. `Free now`. */
+  /**
+   * Absolute lifetime start, epoch ms; absent means "not before anything".
+   *
+   * Deliberately optional rather than `NaN`: a daily-only campaign has no
+   * lifetime at all, and inventing one would make `now >= start && now < end`
+   * decide an expiry the upstream never stated.
+   */
+  start?: number;
+  /** Absolute lifetime end, epoch ms; absent means "no stated end". */
+  end?: number;
+  /**
+   * Daily wall-clock windows, written in {@link timezone}.
+   *
+   * Absent means the campaign runs whenever its absolute lifetime holds — NOT
+   * "unknown". A published-but-unreadable list is a different thing and is
+   * modelled by {@link dailyUnusable}.
+   */
+  daily?: readonly WorkBuddyPromotionWindow[];
+  /** The IANA zone {@link daily} is written in ("Asia/Shanghai" on CN). */
+  timezone?: string;
+  /**
+   * The upstream published `daily` but not one window could be read.
+   *
+   * Kept apart from "no `daily`" on purpose: treating an unreadable schedule as
+   * a 24-hour campaign would light a night-only badge around the clock, which
+   * is the one direction that overstates the offer. Such an entry therefore
+   * never counts as running.
+   */
+  dailyUnusable?: true;
+  /** Badge text as the upstream wrote it, e.g. `Free now` or `夜间折扣`. */
   label: string;
-  /** Multiplier applied to the model's rate; `0` replaces it outright. */
-  factor: number;
+  /**
+   * The badge belongs to the running period only and must disappear outside it.
+   *
+   * Absent means the badge STANDS for as long as the promotion lasts, while the
+   * daily window governs only the discount — the CNY night-discount pairs rely
+   * on exactly that distinction.
+   */
+  activeOnly?: true;
+  /**
+   * Multiplier applied to the model's rate; `0` replaces it outright.
+   *
+   * Absent when the entry is a label only (no readable discount). Never
+   * defaulted to `1`: "no price change stated" and "price unchanged" are
+   * different claims, and only the first one is what the upstream said.
+   */
+  factor?: number;
   /** Higher wins when several promotions cover one model. */
   priority: number;
+}
+/** One daily window, as wall-clock times in the promotion's zone. */
+interface WorkBuddyPromotionWindow {
+  /** `'HH:mm'`, inclusive. */
+  start: string;
+  /** `'HH:mm'`, exclusive; at or before {@link start} means it crosses midnight. */
+  end: string;
 }
 /**
  * Re-evaluate a model's promotion against the current time.
@@ -669,6 +732,13 @@ interface WorkBuddyPromotion {
  * Non-destructive: the model's own `credits` and `badges` are the base, and the
  * promotion is layered onto a copy. A model with no live promotion is returned
  * as-is, so the common case allocates nothing.
+ *
+ * Two facts are derived SEPARATELY, because the upstream separates them: which
+ * badge to draw and whether the price moves. `glm-5.2` is the live proof — its
+ * daytime entry carries the same `夜间折扣` badge with no discount, so the badge
+ * stands while the price does not move; only the night entry (the one with a
+ * factor) scales the rate. Conflating the two is what produced a "night
+ * discount" badge next to a full price.
  */
 declare function modelWithCurrentPromotion(model: WorkBuddyUpstreamModel, now?: number): WorkBuddyUpstreamModel;
 /**
@@ -1819,4 +1889,4 @@ declare function visibilityAccountOf(credential: Pick<WorkBuddyCredential, 'uid'
  */
 declare function apply(ctx: Context, config: Config): void;
 //#endregion
-export { AI_VARIANT, type AppVersionInfo, CN_APP_VERSION_FILENAME, CN_VARIANT, type ChatIdentity, Config, FALLBACK_CN_APP_VERSION, FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, PROBE_EFFORT_CANDIDATES, type ProbeAttempt, type ProbeOutcome, type ProbeSender, type ResolveChatIdentityOptions, type UpstreamErrorKind, WORKBUDDY_AI_SETTINGS_NS, WORKBUDDY_APP_VERSION_FILENAME, WORKBUDDY_AUTH_FILENAME, WORKBUDDY_AUTH_FILE_ENV, WORKBUDDY_CATALOG_FILENAME, WORKBUDDY_HOST_HEARTBEAT_FILENAME, WORKBUDDY_PROBE_FILENAME, WORKBUDDY_PROVIDER, WORKBUDDY_SETTINGS_NS, WORKBUDDY_STREAM_IDLE_TIMEOUT_MS, WORKBUDDY_VARIANTS, WORKBUDDY_VISIBILITY_FILENAME, type WorkBuddyAdapter, type WorkBuddyAppVersionSource, type WorkBuddyAuthStatus, WorkBuddyCatalog, type WorkBuddyCatalogFetch, WorkBuddyCatalogStore, type WorkBuddyChatResult, type WorkBuddyCredential, WorkBuddyCredentialStore, type WorkBuddyCredits, type WorkBuddyEffort, type WorkBuddyHostHeartbeat, type WorkBuddyModelBilling, type WorkBuddyModelInfo, type WorkBuddyModelReasoning, type WorkBuddyProbeRecord, WorkBuddyProbeService, type WorkBuddyProbeStatus, WorkBuddyProbeStore, type WorkBuddyProbeValidation, type WorkBuddyPromotion, type WorkBuddyRefreshOutcome, type WorkBuddyShim, WorkBuddyUpstreamClient, type WorkBuddyUpstreamModel, type WorkBuddyVariant, WorkBuddyVisibilityStore, appUserAgent, apply, chatUserAgent, classifyUpstreamError, clearHostHeartbeat, createWorkBuddyAdapter, createWorkBuddyShim, defaultDesktopAuthCandidates, defaultDesktopAuthPath, desktopAuthCandidatesFor, fallbackChatIdentity, fingerprintModel, inject, installedAppVersion, isHeartbeatProcessAlive, modelWithCurrentPromotion, name, normalizeCredits, parseModelCatalog, parseWorkBuddyAuth, prepareChatBody, prepareCnChatBody, prepareInternationalChatBody, probeModel, processStartTimeMs, randomSentinel, readBundleVersion, readCliVersion, readHostHeartbeat, regionOf, resolveAppVersion, resolveChatIdentity, validAppVersion, validCliVersion, variantFor, visibilityAccountOf, workbuddyCatalogPath, workbuddyHostHeartbeatPath, workbuddyOwnAuthPath, workbuddyProbePath, workbuddyVisibilityPath };
+export { AI_VARIANT, type AppVersionInfo, CN_APP_VERSION_FILENAME, CN_VARIANT, type ChatIdentity, Config, FALLBACK_CN_APP_VERSION, FALLBACK_WORKBUDDY_AI_MODELS, FALLBACK_WORKBUDDY_MODELS, PROBE_EFFORT_CANDIDATES, type ProbeAttempt, type ProbeOutcome, type ProbeSender, type ResolveChatIdentityOptions, type UpstreamErrorKind, WORKBUDDY_AI_SETTINGS_NS, WORKBUDDY_APP_VERSION_FILENAME, WORKBUDDY_AUTH_FILENAME, WORKBUDDY_AUTH_FILE_ENV, WORKBUDDY_CATALOG_FILENAME, WORKBUDDY_HOST_HEARTBEAT_FILENAME, WORKBUDDY_PROBE_FILENAME, WORKBUDDY_PROVIDER, WORKBUDDY_SETTINGS_NS, WORKBUDDY_STREAM_IDLE_TIMEOUT_MS, WORKBUDDY_VARIANTS, WORKBUDDY_VISIBILITY_FILENAME, type WorkBuddyAdapter, type WorkBuddyAppVersionSource, type WorkBuddyAuthStatus, WorkBuddyCatalog, type WorkBuddyCatalogFetch, WorkBuddyCatalogStore, type WorkBuddyChatResult, type WorkBuddyCredential, WorkBuddyCredentialStore, type WorkBuddyCredits, type WorkBuddyEffort, type WorkBuddyHostHeartbeat, type WorkBuddyModelBilling, type WorkBuddyModelInfo, type WorkBuddyModelReasoning, type WorkBuddyProbeRecord, WorkBuddyProbeService, type WorkBuddyProbeStatus, WorkBuddyProbeStore, type WorkBuddyProbeValidation, type WorkBuddyPromotion, type WorkBuddyPromotionWindow, type WorkBuddyRefreshOutcome, type WorkBuddyShim, WorkBuddyUpstreamClient, type WorkBuddyUpstreamModel, type WorkBuddyVariant, WorkBuddyVisibilityStore, appUserAgent, apply, chatUserAgent, classifyUpstreamError, clearHostHeartbeat, createWorkBuddyAdapter, createWorkBuddyShim, defaultDesktopAuthCandidates, defaultDesktopAuthPath, desktopAuthCandidatesFor, fallbackChatIdentity, fingerprintModel, inject, installedAppVersion, isHeartbeatProcessAlive, modelWithCurrentPromotion, name, normalizeCredits, parseModelCatalog, parseWorkBuddyAuth, prepareChatBody, prepareCnChatBody, prepareInternationalChatBody, probeModel, processStartTimeMs, randomSentinel, readBundleVersion, readCliVersion, readHostHeartbeat, regionOf, resolveAppVersion, resolveChatIdentity, validAppVersion, validCliVersion, variantFor, visibilityAccountOf, workbuddyCatalogPath, workbuddyHostHeartbeatPath, workbuddyOwnAuthPath, workbuddyProbePath, workbuddyVisibilityPath };

@@ -135,6 +135,7 @@ export {
   type WorkBuddyModelBilling,
   type WorkBuddyModelReasoning,
   type WorkBuddyPromotion,
+  type WorkBuddyPromotionWindow,
   type WorkBuddyRefreshOutcome,
   type WorkBuddyUpstreamModel,
 } from './upstream.ts'

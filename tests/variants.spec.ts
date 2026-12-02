@@ -324,7 +324,74 @@ describe('international catalog parsing', () => {
       supportsImages: true,
       reasoning: { supports: true, onlyReasoning: true, defaultEffort: 'high', canDisableThinking: false },
       billing: { credits: 'x0.00', free: true },
+      promotions: [{
+        start: Date.parse('2026-07-06T00:00:00+08:00'),
+        end: Date.parse('2026-09-30T00:00:00+08:00'),
+        label: 'Free now',
+        factor: 0,
+        priority: 200,
+      }],
     })
+  })
+
+  it('reads the promotion feed out of the CN document too', () => {
+    // `modelPromotions` sits beside `models` in BOTH regions' product documents.
+    // Parsing it only for the international variant is why a CN account's card
+    // showed no badges while its desktop app showed several.
+    const cnDocument = {
+      models: [{ id: 'glm-5.2', name: 'GLM-5.2', maxInputTokens: 1000, maxOutputTokens: 100, credits: 'x0.79', supportsImages: true }],
+      agents: [{ name: 'cli', models: ['glm-5.2'] }],
+      modelPromotions: [{
+        id: 'ds-discount-daytime-badge-202608',
+        enabled: true,
+        modelIds: ['glm-5.2'],
+        priority: 50,
+        badge: { label: '夜间折扣', color: '#009273' },
+        schedule: { timezone: 'Asia/Shanghai', daily: [{ start: '0:00', end: '23:59' }] },
+      }],
+    }
+    const [parsed] = parseModelCatalog(cnDocument, false)
+    expect(parsed!.promotions).toEqual([{
+      label: '夜间折扣',
+      daily: [{ start: '0:00', end: '23:59' }],
+      timezone: 'Asia/Shanghai',
+      priority: 50,
+    }])
+  })
+
+  it('accepts the strikethrough display mode the CN night discounts use', () => {
+    // Requiring `replace` alone silently dropped every real CN discount except
+    // the free-trial ones: `glm-52-night-discount-202607` is `strikethrough`.
+    const doc = {
+      models: [{ id: 'glm-5.2', name: 'GLM-5.2', maxInputTokens: 1000, maxOutputTokens: 100, credits: 'x0.79' }],
+      agents: [{ name: 'cli', models: ['glm-5.2'] }],
+      modelPromotions: [{
+        enabled: true,
+        modelIds: ['glm-5.2'],
+        priority: 100,
+        badge: { label: '夜间折扣' },
+        discount: { discountedCredits: '0.50x', displayMode: 'strikethrough', factor: 0.5 },
+        schedule: { timezone: 'Asia/Shanghai', daily: [{ start: '23:00', end: '7:50' }] },
+      }],
+    }
+    const [parsed] = parseModelCatalog(doc, false)
+    expect(parsed!.promotions?.[0]?.factor).toBe(0.5)
+  })
+
+  it('drops a promotion entry that carries no badge label', () => {
+    // The same array also carries image and video model rows, which are not
+    // promotions: nothing to draw.
+    const doc = {
+      models: [{ id: 'glm-5.2', name: 'GLM-5.2', maxInputTokens: 1000, maxOutputTokens: 100 }],
+      agents: [{ name: 'cli', models: ['glm-5.2'] }],
+      modelPromotions: [
+        { enabled: true, modelIds: ['glm-5.2'], priority: 10, badge: {} },
+        { enabled: false, modelIds: ['glm-5.2'], priority: 10, badge: { label: '已停用' } },
+      ],
+    }
+    const [parsed] = parseModelCatalog(doc, false)
+    // Omitted rather than an empty array: "no promotion" has one spelling.
+    expect(parsed!.promotions).toBeUndefined()
   })
 
   it('rejects a document with no cli roster rather than serving a partial list', () => {
@@ -470,6 +537,147 @@ describe('promotion lifetime', () => {
       promotions: [{ ...base.promotions[0]!, factor: 2 }],
     }
     expect(modelWithCurrentPromotion(scaledInput, Date.parse('2026-08-01T00:00:00+08:00'))).toBe(scaledInput)
+  })
+})
+
+/**
+ * The CN promotion feed, as `/v3/config` actually publishes it.
+ *
+ * These cases exist because the parser used to require BOTH an absolute window
+ * and a `displayMode: 'replace'` discount. Every real CN entry fails one of the
+ * two — the night discounts are spelled `strikethrough`, most carry
+ * `schedule.daily` instead of a lifetime, and several carry no `discount` at
+ * all — so the card showed no promotion badge while the desktop app showed
+ * several. Each case below is a shape taken from the live document.
+ */
+describe('CN promotion shapes', () => {
+  /** Noon and midnight in the zone the CN feed writes its windows in. */
+  const noonShanghai = Date.parse('2026-12-02T12:00:00+08:00')
+  const nightShanghai = Date.parse('2026-12-02T23:30:00+08:00')
+
+  const model = (promotions: readonly unknown[], credits = 'x0.79') => ({
+    id: 'glm-5.2',
+    name: 'GLM-5.2',
+    contextWindow: 1000,
+    maxTokens: 100,
+    supportsImages: true,
+    billing: { credits, free: false },
+    promotions: promotions as never,
+  })
+
+  /** `glm-52-night-discount-202607`: factor 0.5 on the night hours only. */
+  const nightEntry = {
+    label: '夜间折扣',
+    factor: 0.5,
+    daily: [{ start: '23:00', end: '7:50' }],
+    timezone: 'Asia/Shanghai',
+    priority: 100,
+  }
+  /** The paired daytime entry: same badge, no discount at all. */
+  const dayEntry = {
+    label: '夜间折扣',
+    daily: [{ start: '7:50', end: '23:00' }],
+    timezone: 'Asia/Shanghai',
+    priority: 50,
+  }
+
+  it('discounts the price during the daily window', () => {
+    const resolved = modelWithCurrentPromotion(model([nightEntry, dayEntry]), nightShanghai)
+    expect(resolved.billing?.credits).toBe('x0.40')
+    expect(resolved.billing?.badges).toEqual(['夜间折扣'])
+  })
+
+  it('stands the badge outside the window without moving the price', () => {
+    // The defect this pins: a "night discount" badge next to the full price was
+    // read as a disagreement. It is not — the daytime entry is a label only, and
+    // the badge is meant to advertise the offer that starts tonight.
+    const resolved = modelWithCurrentPromotion(model([nightEntry, dayEntry]), noonShanghai)
+    expect(resolved.billing?.credits).toBe('x0.79')
+    expect(resolved.billing?.badges).toEqual(['夜间折扣'])
+  })
+
+  it('shows a label-only promotion and leaves the rate untouched', () => {
+    // `ds-discount-daytime-badge-202608` names deepseek-v4.1-flash with night
+    // hours and NO discount object: the upstream says "this model has a night
+    // discount" without publishing the discounted figure.
+    const labelOnly = {
+      label: '夜间折扣',
+      daily: [{ start: '0:00', end: '23:59' }],
+      timezone: 'Asia/Shanghai',
+      priority: 50,
+    }
+    const resolved = modelWithCurrentPromotion(model([labelOnly], 'x0.11'), noonShanghai)
+    expect(resolved.billing?.credits).toBe('x0.11')
+    expect(resolved.billing?.badges).toEqual(['夜间折扣'])
+    expect(resolved.billing?.free).toBe(false)
+  })
+
+  it('applies a 24-hour window written as 0:00-23:59', () => {
+    const allDay = {
+      label: '限时折扣',
+      factor: 0.5,
+      daily: [{ start: '0:00', end: '23:59' }],
+      timezone: 'Asia/Shanghai',
+      priority: 100,
+    }
+    expect(modelWithCurrentPromotion(model([allDay]), noonShanghai).billing?.credits).toBe('x0.40')
+    expect(modelWithCurrentPromotion(model([allDay]), nightShanghai).billing?.credits).toBe('x0.40')
+  })
+
+  it('judges the daily window in the zone the feed names, not the machine zone', () => {
+    // 23:30 Shanghai is 15:30 UTC — a window written in Shanghai time must be
+    // evaluated there, or a night badge would light at the wrong hour for any
+    // user outside China.
+    const resolved = modelWithCurrentPromotion(model([nightEntry]), Date.parse('2026-12-02T15:30:00Z'))
+    expect(resolved.billing?.credits).toBe('x0.40')
+  })
+
+  it('honours activeOnly so the badge disappears with the running period', () => {
+    const trial = {
+      label: '限时免费',
+      factor: 0,
+      start: Date.parse('2026-11-16T00:00:00+08:00'),
+      end: Date.parse('2026-12-01T00:00:00+08:00'),
+      daily: [{ start: '0:00', end: '23:59' }],
+      timezone: 'Asia/Shanghai',
+      activeOnly: true,
+      priority: 200,
+    }
+    const live = modelWithCurrentPromotion(model([trial]), Date.parse('2026-11-20T12:00:00+08:00'))
+    expect(live.billing?.badges).toEqual(['限时免费'])
+    expect(live.billing?.free).toBe(true)
+    // After the lifetime ends the badge must not stand and the price must not
+    // repeat the discounted figure — it is withheld instead.
+    const ended = modelWithCurrentPromotion(model([trial]), Date.parse('2026-12-02T12:00:00+08:00'))
+    expect(ended.billing).toEqual({ free: false, rateUnknown: true })
+  })
+
+  it('never treats unreadable hours as a 24-hour campaign', () => {
+    const broken = {
+      label: '夜间折扣',
+      factor: 0.5,
+      dailyUnusable: true as const,
+      timezone: 'Asia/Shanghai',
+      priority: 100,
+    }
+    const resolved = modelWithCurrentPromotion(model([broken]), noonShanghai)
+    expect(resolved.billing?.badges).toBeUndefined()
+    expect(resolved.billing?.credits).toBeUndefined()
+  })
+
+  it('keeps the stated rate when an expired entry never claimed a price', () => {
+    // `factor` is optional, and a label-only entry says nothing about price. An
+    // earlier version tested `factor !== 1`, which read that ABSENCE as a
+    // discount — so a plain rate got withheld as if it had been discounted.
+    const labelOnly = {
+      label: '限时折扣',
+      start: Date.parse('2026-10-02T00:00:00+08:00'),
+      end: Date.parse('2026-10-08T00:00:00+08:00'),
+      priority: 100,
+    }
+    const expired = modelWithCurrentPromotion(model([labelOnly], 'x0.08'), noonShanghai)
+    expect(expired.billing?.credits).toBe('x0.08')
+    expect(expired.billing?.rateUnknown).toBeUndefined()
   })
 })
 
