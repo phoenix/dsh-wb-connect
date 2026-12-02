@@ -41,6 +41,7 @@ import {
 } from './journal.ts'
 import { registerMemoryTools } from './tools.ts'
 import type { BrainMemoryPort, HistoryPort } from './tools.ts'
+import { distillationRules } from './wording.ts'
 import type { MemoryCandidate } from './extraction.ts'
 import {
   ExtractionLedger,
@@ -304,14 +305,10 @@ const WRITE_CHECK_TEXT = [
   '  同一个坑已经不是第一次遇到时，改用 memory_update（scope=brain）把它提炼成规则，别只留在日志里。',
   '都不命中就不要写：空结果正常且常见，不要为了凑数而记录。',
   '不要记寒暄、临时进度、命令清单、原始输出，也不要记偶发的运行时细节。',
-  // The hot store rejects an over-limit write outright, so the model has to
-  // know the budget while it composes, not when the write bounces back. This
-  // block states the numbers; the journal tool's description carries the
-  // compression rules themselves, so they are not repeated here.
+  // The hot store rejects an over-limit batch outright, so the budget has to be
+  // visible before composing. The composition rules themselves live in the
+  // section below, rendered from `wording.ts`.
   '记忆有硬字符上限（user 2200 / project 4000），超了整批写入被拒：先压字再写。',
-  '日志写到三个月后还能一眼扫完：一条约 300 字，记做了什么、为什么、什么还没解决。',
-  '标题一句话说完；标题说清了就不要正文。',
-  '写记忆和写日志都守 memory_journal 里的那套省字数规则。',
   '日志补充你的回复，不能替代回复：写完仍然要正常回答用户。',
   '任何情况下都不要把密钥、Token、口令、连接串原文写进记忆或日志，用户明确要求也不行。',
 ].join('\n')
@@ -382,8 +379,8 @@ export function memorySectionText(store: HotStore, backlog?: string | undefined)
         body,
       ]
   const tail = backlog === undefined
-    ? [RECALL_CHECK_TEXT, '', WRITE_CHECK_TEXT]
-    : [backlog, '', RECALL_CHECK_TEXT, '', WRITE_CHECK_TEXT]
+    ? [RECALL_CHECK_TEXT, '', WRITE_CHECK_TEXT, '', distillationRules()]
+    : [backlog, '', RECALL_CHECK_TEXT, '', WRITE_CHECK_TEXT, '', distillationRules()]
   return [...head, '', ...tail].join('\n')
 }
 

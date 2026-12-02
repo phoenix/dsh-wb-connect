@@ -5,8 +5,7 @@ import { join } from 'node:path'
 import { memoryJournalTool, memoryUpdateTool } from '../../src/memory/tools.ts'
 import { journalDate, journalDirFor, journalFilePath, listJournalDates } from '../../src/memory/journal.ts'
 import { HotStore } from '../../src/memory/hot-store.ts'
-import { DENSITY_RULES } from '../../src/memory/wording.ts'
-import { memorySectionText } from '../../src/memory/plugin.ts'
+import { DENSITY_RULES, ENTRY_RULES } from '../../src/memory/wording.ts'
 
 /**
  * `memory_journal` is the model's own work log. It has two failure modes worth
@@ -47,69 +46,42 @@ async function call(root: string, args: Record<string, unknown>) {
 }
 
 describe('memory_journal write', () => {
-  it('states the constraints the model needs at the moment it writes', async () => {
+  it('describes mechanism, not composition advice', async () => {
     const root = scratch()
     const tool = issue(root)
-    // The tool description is what the model reads while holding the note in
-    // mind, so the secret ban and the "does not replace the reply" clause have
-    // to live here too, not only in the injected checklist.
-    expect(tool.description).toMatch(/密钥|Token/)
-    expect(tool.description).toContain('不能替代回复')
-    expect(tool.description).toContain('重构')
-    expect(tool.description).toContain('没有实质工作就不要写')
-    // The pitfall rule has to reach the tool too: this is the description the
-    // model reads while actually writing, which is later than the injection.
-    expect(tool.description).toContain('参数用错')
-    expect(tool.description).toContain('不是第一次')
-    // Density is part of the contract, not a style note: a day of verbose
-    // entries is a file nobody re-reads, which defeats the log's only purpose.
-    // The strongest lever is telling the model it may skip the body entirely.
-    expect(tool.description).toContain('扫一眼')
-    expect(tool.description).toContain('提交号')
-    expect(tool.description).toContain('就不要写 body')
-    expect(tool.description).toContain('空 body 是正常的')
-    // Compression must never cost a negation: a dropped 不要 turns a warning
-    // into an instruction, which is worse than an extra ten characters.
-    expect(tool.description).toContain('否定和限定一个都不能删')
-    expect(tool.description).toContain('不要为省字数生造')
-    expect(tool.description).toContain('清楚优先')
+    // Tool descriptions are the schema the model reads every step. Composition
+    // advice lives in the injected 【日志和记忆提炼规则】 section instead, so the
+    // same paragraph is not paid for twice. What belongs here is what the model
+    // cannot act without: the actions, the truncation failure mode, and where
+    // the writing standard went.
+    expect(tool.description).toContain('action=write')
+    expect(tool.description).toContain('action=read')
+    expect(tool.description).toContain('action=retire')
+    expect(tool.description).toContain('截断')
+    expect(tool.description).toContain('【日志和记忆提炼规则】')
+    // The density rules themselves must not appear here.
+    for (const rule of DENSITY_RULES) expect(tool.description).not.toContain(rule)
+    expect(tool.description).not.toContain('空正文正常')
   })
 
-  it('carries the shared compression rules exactly once', async () => {
-    const root = scratch()
-    const tool = issue(root)
-    // The rules live in one module and are rendered in this description alone.
-    // The injected checklist and `memory_update` point here rather than copying
-    // them, so any rule appearing twice inside this one paragraph would mean the
-    // deduplication regressed. Only the prose rules are checked: a bare phrase
-    // like "否定和限定" may legitimately recur in the surrounding sentences.
-    for (const rule of DENSITY_RULES) {
-      const first = tool.description.indexOf(rule)
-      expect(first).toBeGreaterThanOrEqual(0)
-      expect(tool.description.indexOf(rule, first + 1)).toBe(-1)
-    }
-  })
-
-  it('leaves the injected checklist and memory_update pointing here, not restating', async () => {
+  it('states the memory budget where the model composes an entry', async () => {
     const root = scratch()
     const update = memoryUpdateTool({
       store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
       logger: { warn: vi.fn(), info: vi.fn() },
       projectRoot: root,
     })
-    // The rules ride along with every step already, because the journal tool's
-    // description is in the tool schema. Restating them in the other two prompts
-    // spends the same tokens twice and lets the copies drift; the pointers are
-    // what has to survive.
-    const checklist = memorySectionText(new HotStore({ projectRoot: root, userRoot: join(root, 'home') }))
-    for (const text of [checklist, update.description]) {
-      expect(text).toContain('省字数规则')
-      for (const rule of DENSITY_RULES) expect(text).not.toContain(rule)
-    }
-    // The budget is the exception: an over-limit batch is refused outright, so
-    // the model has to see the numbers where it composes a memory entry.
+    // A refusal the model only meets after composing is a wasted round trip, so
+    // the numbers stay in the description. That is a failure mode, not style —
+    // the composition rules themselves are injected separately.
     expect(update.description).toContain('2200')
     expect(update.description).toContain('4000')
+    expect(update.description).toContain('整批写入被拒')
+    // A pointer, not a second copy.
+    expect(update.description).toContain('【日志和记忆提炼规则】')
+    for (const rule of [...DENSITY_RULES, ...ENTRY_RULES]) {
+      expect(update.description).not.toContain(rule)
+    }
   })
 
   it('cuts an oversized body and says so instead of storing it whole', async () => {

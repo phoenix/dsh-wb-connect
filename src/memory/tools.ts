@@ -26,7 +26,6 @@ import {
 } from './journal.ts'
 import type { MemoryLogger } from './plugin.ts'
 import type { HotStore } from './hot-store.ts'
-import { densityRules } from './wording.ts'
 
 /**
  * Scope names the model may pass, mapped onto the hot store's scopes.
@@ -171,18 +170,17 @@ export function memoryUpdateTool(deps: ToolDeps) {
     name: 'memory_update',
     description: [
       '新增、纠正或忘记一条长期记忆。用户明确说“记住/以后都这样/改成/忘掉”时使用。',
-      'scope=user 用于跨项目的稳定偏好，以及只在本机成立的环境事实（在条目里写明是哪台机器）；',
-      'scope=project 用于当前项目的长期约定；scope=brain 用于排障结论、决策理由、关键成果等值得长期沉淀的知识。',
-      '只在本项目用到的环境变量、只对本机生效的路径，都写进 project 或 user 并在文本里说清适用范围。',
+      // Joined with '', so the indented scope list carries its own newlines;
+      // without them the three lines collapse into one run-on sentence.
+      'scope 决定写进哪个文件：\n',
+      '  user —— 跨项目稳定的偏好，以及只在本机成立的环境事实（条目里注明是哪台机器）；\n',
+      '  project —— 当前项目的长期约定；\n',
+      '  brain —— 排障结论、决策理由、关键成果等值得长期沉淀的知识。',
       '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。',
-      '当前项目或当前文件能直接查到的内容不要写入。',
-      // The hot store refuses an over-limit batch, so the budget has to be
-      // visible at composition time. The compression rules themselves stay in
-      // the `memory_journal` description; repeating them here would ship the
-      // same paragraph twice on every step.
-      'user 上限 2200、project 上限 4000 字符（按字符不按字节），超了整批写入被拒，不会部分写入：',
-      '一接近上限就先压缩或 invalidate 旧条目，用 add 硬塞只会让这次写入作废。',
-      '写记忆同样守 memory_journal 里的省字数规则；项目名、路径前缀这类文件位置已经说明的上下文不必重复。',
+      // Mechanics only. The budget is a failure mode the caller hits mid-write,
+      // and the composition rules are injected as 【日志和记忆提炼规则】.
+      'user 上限 2200、project 上限 4000 字符（按字符不按字节）；超限整批写入被拒，不会部分写入。',
+      '写什么、怎么写短见注入的【日志和记忆提炼规则】。',
     ].join(''),
     parameters: {
       operation: { type: 'string', enum: OPERATION_VALUES, required: true, description: 'add 新增、patch 纠正、invalidate 忘记' },
@@ -345,24 +343,8 @@ export function memoryJournalTool(deps: ToolDeps) {
     name: 'memory_journal',
     description: [
       '项目工作日志：按天追加的工作记录，用来回答“最近这个项目干了什么”。',
-      'action=write：完成实质工作后、给最终答复之前追加一条。',
-      '标题一句话说清做了什么，能压到 40 字就别写 60 字。',
-      '标题已经说清了就不要写 body——大部分工作就是这样。',
-      'body 只写标题装不下的：为什么这么选、什么还没解决、下次怎么绕开。没有就别给，空 body 是正常的。',
-      // Joined with '' like the rest of this block, so the rules carry their own
-      // line breaks: without them the indented block glues onto the sentence
-      // above and onto the one below, and the model reads it as one long line.
-      '省字数规则（写日志和写记忆同一套）：\n',
-      `${densityRules('  ')}\n`,
-      '一条日志记一件事。当天几件不相干的工作就分开写几条，不要合并成一个大条目。',
-      '实质工作包括：新建或改造功能、修 bug、重构、出文档或报告、选定了技术方案、用户交代了项目约定。',
-      '执行脚本时踩了自己能避免的坑（参数用错、路径拼错、编码假设错、命令在目标平台不通用）也要记一条；',
-      '网络抖动、进程被杀这类偶发故障不用记。',
-      '同一个坑已经不是第一次遇到时，用 memory_update（scope=brain）提炼成规则，不要只留在日志里。',
-      '没有实质工作就不要写，不要为一次普通交流编一条日志。',
-      '日志补充你的回复，不能替代回复：写完之后仍然要正常回答用户。',
-      '任何情况下都不要把密钥、Token、口令、连接串原文写进日志，用户明确要求也不行。',
-      '写前自查：标题第一句是不是在宣布“我准备做什么”？删。最后是不是在总结或表态？删。',
+      'action=write：完成实质工作后、给最终答复之前追加一条。title 必填，body 可省。',
+      '正文超过字符上限会被截断，并在返回里说明；公共的写作标准见注入的【日志和记忆提炼规则】。',
       'action=read：用户问起本项目以前的工作时使用；按日期范围和关键词取，不指定就返回最近的。',
       '这是工作流水，不是提炼后的事实：要稳定结论用 memory_recall，要长期规则用 memory_update。',
       'action=retire：提炼完成之后删掉这些日志。只在注入的提醒点名了具体日期、或用户明确要求时使用，',

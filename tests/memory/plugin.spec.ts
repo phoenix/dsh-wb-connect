@@ -8,6 +8,8 @@ import {
   type MemoryPluginDeps,
 } from '../../src/memory/plugin.ts'
 import { HotStore } from '../../src/memory/hot-store.ts'
+import { memoryJournalTool, memoryUpdateTool } from '../../src/memory/tools.ts'
+import { DENSITY_RULES, ENTRY_RULES } from '../../src/memory/wording.ts'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -121,6 +123,37 @@ describe('hot memory prompt section', () => {
     const text = memorySectionText(h.deps.store)
     expect(text).toContain('不是第一次')
     expect(text).toContain('scope=brain')
+  })
+
+  it('carries the distillation rules once, in their own section', () => {
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    // Composition advice belongs to the injection, not to a tool schema: the
+    // schema is re-sent on every step, so a copy there would be paid for twice.
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('【日志和记忆提炼规则】')
+    for (const rule of [...DENSITY_RULES, ...ENTRY_RULES]) {
+      const first = text.indexOf(rule)
+      expect(first).toBeGreaterThanOrEqual(0)
+      expect(text.indexOf(rule, first + 1)).toBe(-1)
+    }
+  })
+
+  it('keeps the rules out of the tool schemas that ride every step', () => {
+    // The other half of the same contract: nothing from `wording.ts` may leak
+    // back into a description, which is how the rules drifted apart the first
+    // time.
+    const root = scratch()
+    const toolDeps = {
+      store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
+      logger: { warn: vi.fn(), info: vi.fn() },
+      projectRoot: root,
+    }
+    for (const description of [memoryJournalTool(toolDeps).description, memoryUpdateTool(toolDeps).description]) {
+      for (const rule of [...DENSITY_RULES, ...ENTRY_RULES]) {
+        expect(description).not.toContain(rule)
+      }
+    }
   })
 
   it('tells the model to search cold memory on a history question', () => {

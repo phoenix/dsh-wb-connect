@@ -1,18 +1,21 @@
 /**
- * The compression discipline every piece of prose memory stores.
+ * The distillation rules for everything the model writes into memory.
  *
- * Each destination the model writes to — a journal entry, a hot memory entry —
- * is read later by someone scanning, not by someone studying. The rules that
- * achieve that are the same for both, so they live here once. When they were
- * copied into each site they drifted: the injected checklist asked for "about
- * 300 characters per entry" while the tool description asked for "40 characters
- * if you can", and a model reading both had to pick.
+ * Two destinations carry prose: a journal entry and a hot memory entry. Both are
+ * read later by someone scanning, not by someone studying, and both are bounded
+ * — the journal by a per-entry cap, the hot store by a hard character budget
+ * that refuses an over-limit batch outright. The rules that make text survive
+ * that reading are the same for both, so they live here once.
  *
- * These rules are rendered in exactly one place: the `memory_journal` tool
- * description, which every step carries in the tool schema. The injected
- * pre-reply checklist and the `memory_update` description point at it instead of
- * restating it — a second copy is not redundancy the model can skip, it is
- * tokens spent twice on the same paragraph, and the two copies drift apart.
+ * The block is rendered in exactly one place: the `【日志和记忆提炼规则】` section
+ * of the injected pre-step message. Tool descriptions describe *mechanism* —
+ * parameters, action semantics, failure modes — and stay out of composition
+ * advice, because a model reads its tool schema on every step and paying for the
+ * same paragraph twice is the one duplication it cannot skip. When the rules
+ * lived in the `memory_journal` description instead, the injected checklist had
+ * to point at it, which is exactly the indirection that produced two copies
+ * drifting apart (one asked for "about 300 characters", the other "40 if you
+ * can").
  *
  * Each rule survives compression of this file itself: drop the reason a later
  * editor would need and the rule quietly becomes a suggestion, so the "why" is
@@ -38,10 +41,45 @@ export const DENSITY_RULES: readonly string[] = [
 ]
 
 /**
- * Render {@link DENSITY_RULES} as one block of prompt text.
- * @param indent - prefix for every line, used to nest the rules in a list item.
+ * How an entry should be shaped, per destination.
+ *
+ * These are composition rules, not tool mechanics, so they belong with
+ * {@link DENSITY_RULES} rather than in a tool schema.
+ */
+export const ENTRY_RULES: readonly string[] = [
+  '日志：一条约 300 字，记做了什么、为什么、什么还没解决；标题一句话说完，标题说清了就不要正文，空正文正常。',
+  '日志：标题第一句是不是在宣布"我准备做什么"？删。最后是不是在总结或表态？删。',
+  '日志：一条记一件事，几件不相干的工作分开写几条，不要合并成一个大条目。',
+  '记忆：只写当前项目或当前文件查不到的东西；项目名、路径前缀这类文件位置已经说明的上下文不必重复。',
+  '记忆：一条事实必须离开某个范围仍然成立才值得写；写进 user 的本机事实要在条目里点明是哪台机器。',
+  '记忆接近上限时先压缩或 invalidate 旧条目，用 add 硬塞只会让整批写入作废。',
+]
+
+/**
+ * Render one rule list as prompt lines.
+ * @param rules - the rules to render.
+ * @param indent - prefix for every line, used to nest them under a heading.
  * @returns the rules, one per line.
  */
-export function densityRules(indent = ''): string {
-  return DENSITY_RULES.map(rule => `${indent}${rule}`).join('\n')
+function render(rules: readonly string[], indent: string): string {
+  return rules.map(rule => `${indent}${rule}`).join('\n')
+}
+
+/**
+ * Render the whole `【日志和记忆提炼规则】` section.
+ *
+ * Kept as one function so the section reads as a unit and cannot be half-copied:
+ * a caller that wants part of it is a caller that should not have it.
+ * @returns the section text, without a trailing newline.
+ */
+export function distillationRules(): string {
+  return [
+    '【日志和记忆提炼规则】写日志和写记忆用同一套标准。',
+    '',
+    '怎么写短：',
+    render(DENSITY_RULES, '  '),
+    '',
+    '写什么：',
+    render(ENTRY_RULES, '  '),
+  ].join('\n')
 }
