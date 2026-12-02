@@ -18,7 +18,7 @@ import type { WorkBuddyCredentialStore } from './auth.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import type { WorkBuddyProbeRecord } from './probe-store.ts'
 import type { WorkBuddyShim } from './shim.ts'
-import { normalizeCredits, promotionDetailOf, type WorkBuddyRegion } from './upstream.ts'
+import { normalizeCredits, promotionDetailOf, promotionDiscountsNow, type WorkBuddyRegion } from './upstream.ts'
 
 /** Provider route this bundle owns. */
 export const WORKBUDDY_PROVIDER = 'workbuddy'
@@ -232,14 +232,29 @@ function captionField(info: WorkBuddyModelInfo): { description?: string } {
  * (`订阅优先` on the CN catalog sits beside the night-discount entries). The
  * first one is used and the rest are left off rather than concatenated: the
  * host renders the badge as a single pill, and joining two labels into one pill
- * would read as a single promotion that does not exist. `success` is the tone
- * every current label shares — all of them describe a benefit (`限时免费`,
- * `夜间折扣`, `夜间免费`, `独家限免`, `订阅优先`) — and the seam carries no
- * locale service, so the text is the upstream's own spelling, verbatim.
+ * would read as a single promotion that does not exist. The text is the
+ * upstream's own spelling, verbatim, because the seam carries no locale service.
+ *
+ * THE TONE IS THE DISCOUNT STATE, and that is the whole point of reading it at
+ * selection time rather than once per fetch:
+ *
+ * - `success` (the host's green) — a discount is actually charging right now.
+ * - `neutral` (grey) — the badge stands but the price is the full one, either
+ *   because the offer's hours are closed or because it never stated a discount.
+ *
+ * Without this, a green `夜间折扣` pill sat beside a full price all day, which is
+ * exactly the pairing users read as a bug. The colour now answers "am I being
+ * charged the discounted rate at this moment" without a tooltip, which matters
+ * because the picker's pill is drawn by whichever plugin owns that single slot
+ * and this plugin cannot attach a tooltip to it.
+ *
+ * Re-derived per call, never cached: the window opens and closes on the clock,
+ * and `listModels` is re-read on selection anyway.
  */
 function badgeFor(info: WorkBuddyModelInfo): LlmModelBadge | undefined {
   const label = info.billing?.badges?.[0]
-  return label === undefined || label === '' ? undefined : { text: label, tone: 'success' }
+  if (label === undefined || label === '') return undefined
+  return { text: label, tone: promotionDiscountsNow(info) ? 'success' : 'neutral' }
 }
 
 /** Constructor dependencies. */

@@ -2018,6 +2018,28 @@ function promotionStandsAt(promotion: WorkBuddyPromotion, nowMs: number): boolea
 }
 
 /**
+ * Whether a discount is actually CHARGING for this model at `nowMs`.
+ *
+ * Distinct from "the promotion is running": the CN feed pairs a night entry
+ * (factor + night hours) with a daytime companion that carries the same badge
+ * and no discount at all, and `ds-discount-daytime-badge-202608` declares a
+ * 24-hour window while stating no factor. Both are running by the clock and
+ * neither cuts the price — so the question this answers is the pricing one:
+ * is there a live entry with a factor that moves the rate right now.
+ *
+ * Used to colour the picker's promo pill: green only when the user is being
+ * charged the discounted rate at this moment.
+ */
+export function promotionDiscountsNow(model: WorkBuddyUpstreamModel, now = Date.now()): boolean {
+  const promotions = model.promotions
+  if (promotions === undefined || promotions.length === 0) return false
+  return promotions.some(candidate =>
+    candidate.factor !== undefined
+    && candidate.factor !== 1
+    && promotionRunsAt(candidate, now))
+}
+
+/**
  * Re-evaluate a model's promotion against the current time.
  *
  * Promotions are time-boxed, and the catalog they arrive in is cached for the

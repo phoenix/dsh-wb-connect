@@ -244,7 +244,8 @@ describe('catalog decoration: rate on the name, promo badge on the badge field',
     // about the shape: a name plus one multiplier, never a badge glued on.
     expect(model?.name).toMatch(/^GLM-5\.2 · x\d+\.\d{2}$/u)
     expect(model?.name).not.toContain('夜间折扣')
-    expect(model?.badge).toEqual({ text: '夜间折扣', tone: 'success' })
+    // Tone is the discount STATE (pinned separately); here only the label matters.
+    expect(model?.badge?.text).toBe('夜间折扣')
   })
 
   it('states the hours and the discount on the hover caption', async () => {
@@ -275,6 +276,56 @@ describe('catalog decoration: rate on the name, promo badge on the badge field',
     expect(model?.description).toBe(sentence)
     // And the derived line must NOT leak in alongside it.
     expect(model?.description).not.toContain('0:00–23:59')
+  })
+
+  it('paints the pill green only while a discount is actually charging', async () => {
+    // The picker's pill cannot carry a tooltip here (a sibling plugin owns that
+    // single slot and draws our badge without one), so the COLOUR has to carry
+    // the state: green = you are being charged the discounted rate right now,
+    // grey = the badge stands but the price is the full one.
+    const catalog = new WorkBuddyCatalog([{
+      id: 'glm-5.2',
+      name: 'GLM-5.2',
+      contextWindow: 1_000,
+      maxTokens: 32_000,
+      supportsImages: false,
+      billing: { credits: 'x0.79', free: false, badges: ['夜间折扣'] },
+      promotions: [
+        // Night entry: half price, only inside 23:00–7:50.
+        { label: '夜间折扣', factor: 0.5, daily: [{ start: '23:00', end: '7:50' }], timezone: 'Asia/Shanghai', priority: 100 },
+        // Daytime companion: same badge, no discount at all.
+        { label: '夜间折扣', daily: [{ start: '7:50', end: '23:00' }], timezone: 'Asia/Shanghai', priority: 50 },
+      ],
+    }])
+    const { adapter } = createWorkBuddyAdapter({
+      catalog,
+      store: {} as WorkBuddyCredentialStore,
+      shim: {
+        ready: Promise.resolve(),
+        baseUrl: () => 'http://127.0.0.1:1',
+        token: () => 'test-token',
+        close: async () => {},
+      } as WorkBuddyShim,
+    })
+    // Wall clock decides, so the assertion is on the INVARIANT rather than on a
+    // fixed tone: green exactly when the rate is the discounted one.
+    const model = (await adapter.listModels(WORKBUDDY_PROVIDER)).find(entry => entry.id === 'glm-5.2')
+    const discounted = model?.name?.includes('x0.40') === true
+    expect(model?.badge).toEqual({ text: '夜间折扣', tone: discounted ? 'success' : 'neutral' })
+  })
+
+  it('greys a badge whose promotion never states a discount', async () => {
+    // `ds-discount-daytime-badge-202608` carries a 24-hour window and no
+    // `discount` object: always "running", never cheaper. Green would claim a
+    // saving that does not exist.
+    const { adapter } = listed([{
+      label: '夜间折扣',
+      daily: [{ start: '0:00', end: '23:59' }],
+      timezone: 'Asia/Shanghai',
+      priority: 50,
+    }])
+    const model = (await adapter.listModels(WORKBUDDY_PROVIDER)).find(entry => entry.id === 'glm-5.2')
+    expect(model?.badge).toEqual({ text: '夜间折扣', tone: 'neutral' })
   })
 
   it('omits both fields for a row with no promotion at all', async () => {

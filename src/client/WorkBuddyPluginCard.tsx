@@ -269,6 +269,33 @@ const modelBadgeChipStyle: CSSProperties = {
 }
 
 /**
+ * The same chip, dimmed, for a badge whose discount is NOT charging right now.
+ *
+ * Mirrors the picker: there the pill's `tone` goes grey, and the two surfaces
+ * are supposed to read as one presentation. A permanently-green chip beside a
+ * full price is the pairing users reported as a bug — the colour said "cheaper"
+ * while the number said otherwise.
+ */
+const modelBadgeChipIdleStyle: CSSProperties = {
+  ...modelBadgeChipStyle,
+  background: 'var(--dsw-alias-bg-module-platform, rgba(128, 128, 128, 0.12))',
+  color: 'var(--dsw-alias-label-secondary, #6b7280)',
+}
+
+/**
+ * A row's promo chip style: green only while a discount is actually charging.
+ *
+ * `promotionDispatching` is the browser's reading of the status document's
+ * `promotion.factor` + `notRunningNow`, which the host re-derives per read — so
+ * this follows the clock without the card polling anything.
+ */
+function badgeChipStyle(promotion: WorkBuddyWebModelBadge['promotion']): CSSProperties {
+  return promotion !== undefined && promotion.factor !== undefined && promotion.notRunningNow !== true
+    ? modelBadgeChipStyle
+    : modelBadgeChipIdleStyle
+}
+
+/**
  * Chip for a probe that came back `non-validating`.
  *
  * Amber rather than the success green: the upstream accepted a sentinel effort,
@@ -641,7 +668,7 @@ function ModelOfferRow({ model, t }: {
         <span>{model.name}</span>
         <span style={modelBadgeStyle}>
           {model.badges?.map(badge => (
-            <span key={badge} style={modelBadgeChipStyle} title={hint}>{modelBadgeLabel(badge, t)}</span>
+            <span key={badge} style={badgeChipStyle(model.promotion)} title={hint}>{modelBadgeLabel(badge, t)}</span>
           ))}
           {needsFreeChip(model.free, model.badges) ? <span style={modelBadgeChipStyle} title={hint}>{t('freeModel')}</span> : null}
         </span>
@@ -766,7 +793,7 @@ function ContextTable({ models, t, useMaximumContextWindow, contextPreferenceDis
                   <span style={modelBadgeStyle}>
                     <span>{model.name}</span>
                     {model.badges?.map(badge => (
-                      <span key={badge} style={modelBadgeChipStyle} title={promotionHint(model.promotion, t)}>{modelBadgeLabel(badge, t)}</span>
+                      <span key={badge} style={badgeChipStyle(model.promotion)} title={promotionHint(model.promotion, t)}>{modelBadgeLabel(badge, t)}</span>
                     ))}
                     {needsFreeChip(model.free, model.badges) ? <span style={modelBadgeChipStyle} title={promotionHint(model.promotion, t)}>{t('freeModel')}</span> : null}
                   </span>
