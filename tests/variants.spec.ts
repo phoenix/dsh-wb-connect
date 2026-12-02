@@ -378,6 +378,35 @@ describe('international catalog parsing', () => {
     expect(parsed!.promotions?.[0]?.factor).toBe(0.5)
   })
 
+  it('keeps the upstream hover copy, which is the only statement of the real rule', () => {
+    // `ds-discount-daytime-badge-202608` declares `daily: 0:00–23:59`, which on
+    // its own reads as "discounted all day". Its hover copy says otherwise:
+    // weekdays 09:00–12:00 and 14:00–18:00 are FULL PRICE. Anything that derives
+    // hours from the window instead of quoting this gets them wrong.
+    const doc = {
+      models: [{ id: 'deepseek-v4.1-flash', name: 'DS', maxInputTokens: 1000, maxOutputTokens: 100, credits: 'x0.11' }],
+      agents: [{ name: 'cli', models: ['deepseek-v4.1-flash'] }],
+      modelPromotions: [{
+        enabled: true,
+        modelIds: ['deepseek-v4.1-flash'],
+        priority: 50,
+        badge: { label: '夜间折扣' },
+        schedule: { timezone: 'Asia/Shanghai', daily: [{ start: '0:00', end: '23:59' }] },
+        hover: {
+          textZh: '周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折',
+          action: { type: 'selectModel', labelZh: '去使用' },
+        },
+      }],
+    }
+    const [parsed] = parseModelCatalog(doc, false)
+    expect(parsed!.promotions?.[0]?.hover).toEqual({
+      textZh: '周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折',
+    })
+    // `hover.action` names a button for the upstream's own popover; this plugin
+    // has no surface for it, so it must not ride along.
+    expect(parsed!.promotions?.[0]?.hover).not.toHaveProperty('action')
+  })
+
   it('drops a promotion entry that carries no badge label', () => {
     // The same array also carries image and video model rows, which are not
     // promotions: nothing to draw.
@@ -731,6 +760,16 @@ describe('CN promotion shapes', () => {
     it('says nothing for a row with no promotions at all', () => {
       const plain = { id: 'hy4', name: 'Hy4', contextWindow: 1000, maxTokens: 100, supportsImages: true }
       expect(promotionDetailOf(plain, noonShanghai)).toBeUndefined()
+    })
+
+    it('carries the upstream copy so the caption can quote instead of derive', () => {
+      // The 24-hour window says nothing useful; the published sentence says the
+      // real rule. Both travel, and the caller prefers the sentence.
+      const withHover = {
+        ...model([{ ...dayEntry, hover: { textZh: '周一至周五 09:00–12:00、14:00–18:00 属高峰原价' } }]),
+      }
+      const detail = promotionDetailOf(withHover, noonShanghai)
+      expect(detail?.hover).toEqual({ textZh: '周一至周五 09:00–12:00、14:00–18:00 属高峰原价' })
     })
 
     it('says nothing once every entry has expired', () => {

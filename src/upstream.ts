@@ -1678,6 +1678,20 @@ export interface WorkBuddyPromotion {
    * never counts as running.
    */
   dailyUnusable?: true
+  /**
+   * The upstream's own one-line explanation of the offer, in each language it
+   * publishes.
+   *
+   * WHY THIS AND NOT A DERIVED SENTENCE. The schedule says only WHEN a window
+   * exists; it cannot say what the offer MEANS. `ds-discount-daytime-badge-202608`
+   * carries `daily: 0:00–23:59` — a 24-hour window that reads as "always
+   * discounted" — while its `hover.textZh` states the real rule: weekdays
+   * 09:00–12:00 and 14:00–18:00 are full price and only off-peak gets the 5×
+   * discount. Composing our own caption from `daily` therefore described the
+   * wrong hours with total confidence. The upstream publishes the sentence it
+   * shows in its own app; this plugin must quote that, not paraphrase it.
+   */
+  hover?: WorkBuddyPromotionHover
   /** Badge text as the upstream wrote it, e.g. `Free now` or `夜间折扣`. */
   label: string
   /**
@@ -1698,6 +1712,20 @@ export interface WorkBuddyPromotion {
   factor?: number
   /** Higher wins when several promotions cover one model. */
   priority: number
+}
+
+/**
+ * The upstream's own hover copy for one promotion.
+ *
+ * Both languages are kept because the host seam that carries a model to the
+ * composer has no locale service: the sentence has to travel with the row, and
+ * whichever surface draws it picks the language it is already using.
+ */
+export interface WorkBuddyPromotionHover {
+  /** The Chinese sentence, verbatim from the feed. */
+  textZh?: string
+  /** The English sentence, verbatim from the feed. */
+  textEn?: string
 }
 
 /** One daily window, as wall-clock times in the promotion's zone. */
@@ -1725,6 +1753,16 @@ export interface WorkBuddyPromotionDetail {
   timezone?: string
   /** Multiplier applied while running; absent for a label-only entry. */
   factor?: number
+  /**
+   * The upstream's own sentence about the offer, quoted verbatim.
+   *
+   * Preferred over the derived fields by every surface that draws a tooltip: it
+   * is the ONLY field that can say "weekdays 09:00–12:00 and 14:00–18:00 are
+   * full price", because the schedule covering those models declares a plain
+   * 24-hour window. A caption composed from `window`/`factor` described the
+   * wrong hours with full confidence.
+   */
+  hover?: WorkBuddyPromotionHover
   /**
    * The badge stands but the discount is not running right now — the CN
    * night-discount pairs' daytime entry, and what makes a full price beside a
@@ -1786,6 +1824,24 @@ function parseDailyWindows(value: unknown): readonly WorkBuddyPromotionWindow[] 
     windows.push({ start, end })
   }
   return windows.length === 0 ? undefined : windows
+}
+
+/**
+ * The upstream's `hover` → {@link WorkBuddyPromotionHover}.
+ *
+ * `hover.action` is deliberately ignored: it names a button to draw inside the
+ * upstream's own popover ("去使用" / "去升级"), which this plugin has no surface
+ * for. Only the sentence is carried.
+ */
+function parsePromotionHover(value: unknown): WorkBuddyPromotionHover | undefined {
+  if (!isObject(value)) return undefined
+  const textZh = trimmed(value['textZh'])
+  const textEn = trimmed(value['textEn'])
+  if (textZh === undefined && textEn === undefined) return undefined
+  return {
+    ...textZh === undefined ? {} : { textZh },
+    ...textEn === undefined ? {} : { textEn },
+  }
 }
 
 /** One upstream `schedule` → the temporal half of {@link WorkBuddyPromotion}. */
@@ -1870,6 +1926,10 @@ function parsePromotions(value: unknown, model: string): WorkBuddyPromotion[] {
       ...parsePromotionDiscount(item['discount']) === undefined
         ? {}
         : { factor: parsePromotionDiscount(item['discount'])! },
+      ...(() => {
+        const hover = parsePromotionHover(item['hover'])
+        return hover === undefined ? {} : { hover }
+      })(),
       priority: typeof item['priority'] === 'number' && Number.isFinite(item['priority']) ? item['priority'] : 0,
     }]
   })
@@ -2100,6 +2160,10 @@ export function promotionDetailOf(model: WorkBuddyUpstreamModel, now = Date.now(
     ...window === undefined || window === '' ? {} : { window },
     ...badge.timezone === undefined ? {} : { timezone: badge.timezone },
     ...badge.factor === undefined ? {} : { factor: badge.factor },
+    // The upstream's own sentence, ahead of every derived field, because it is
+    // the only one that can state a rule the schedule cannot express (weekday
+    // peak hours under a 24-hour window). Surfaces prefer it when present.
+    ...badge.hover === undefined ? {} : { hover: badge.hover },
     ...charged !== undefined ? {} : { notRunningNow: true as const },
   }
 }

@@ -692,6 +692,20 @@ interface WorkBuddyPromotion {
    * never counts as running.
    */
   dailyUnusable?: true;
+  /**
+   * The upstream's own one-line explanation of the offer, in each language it
+   * publishes.
+   *
+   * WHY THIS AND NOT A DERIVED SENTENCE. The schedule says only WHEN a window
+   * exists; it cannot say what the offer MEANS. `ds-discount-daytime-badge-202608`
+   * carries `daily: 0:00–23:59` — a 24-hour window that reads as "always
+   * discounted" — while its `hover.textZh` states the real rule: weekdays
+   * 09:00–12:00 and 14:00–18:00 are full price and only off-peak gets the 5×
+   * discount. Composing our own caption from `daily` therefore described the
+   * wrong hours with total confidence. The upstream publishes the sentence it
+   * shows in its own app; this plugin must quote that, not paraphrase it.
+   */
+  hover?: WorkBuddyPromotionHover;
   /** Badge text as the upstream wrote it, e.g. `Free now` or `夜间折扣`. */
   label: string;
   /**
@@ -712,6 +726,19 @@ interface WorkBuddyPromotion {
   factor?: number;
   /** Higher wins when several promotions cover one model. */
   priority: number;
+}
+/**
+ * The upstream's own hover copy for one promotion.
+ *
+ * Both languages are kept because the host seam that carries a model to the
+ * composer has no locale service: the sentence has to travel with the row, and
+ * whichever surface draws it picks the language it is already using.
+ */
+interface WorkBuddyPromotionHover {
+  /** The Chinese sentence, verbatim from the feed. */
+  textZh?: string;
+  /** The English sentence, verbatim from the feed. */
+  textEn?: string;
 }
 /** One daily window, as wall-clock times in the promotion's zone. */
 interface WorkBuddyPromotionWindow {

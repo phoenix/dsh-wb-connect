@@ -258,6 +258,25 @@ describe('catalog decoration: rate on the name, promo badge on the badge field',
     expect(model?.description).toContain('50% off')
   })
 
+  it('quotes the upstream copy instead of deriving hours from the window', async () => {
+    // The rule that broke: a 24-hour window plus a "night discount" badge. The
+    // derived caption said "0:00–23:59" — describing the whole day as discounted
+    // while the upstream's own words say weekdays 09:00–12:00 and 14:00–18:00
+    // are FULL PRICE. Quoting is the only faithful option.
+    const sentence = '周一至周五 09:00–12:00、14:00–18:00 属高峰原价，非高峰期积分5折'
+    const { adapter } = listed([{
+      label: '夜间折扣',
+      daily: [{ start: '0:00', end: '23:59' }],
+      timezone: 'Asia/Shanghai',
+      priority: 50,
+      hover: { textZh: sentence, textEn: 'Weekdays 09:00–12:00 and 14:00–18:00 are full price.' },
+    }])
+    const model = (await adapter.listModels(WORKBUDDY_PROVIDER)).find(entry => entry.id === 'glm-5.2')
+    expect(model?.description).toBe(sentence)
+    // And the derived line must NOT leak in alongside it.
+    expect(model?.description).not.toContain('0:00–23:59')
+  })
+
   it('omits both fields for a row with no promotion at all', async () => {
     const catalog = new WorkBuddyCatalog([{
       id: 'plain', name: 'Plain', contextWindow: 1_000, maxTokens: 32_000,

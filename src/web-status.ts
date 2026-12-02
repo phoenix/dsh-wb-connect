@@ -151,6 +151,7 @@ export async function workBuddyWebStatus(
         ...detail.window === undefined ? {} : { window: detail.window },
         ...detail.timezone === undefined ? {} : { timezone: detail.timezone },
         ...detail.factor === undefined ? {} : { factor: detail.factor },
+        ...detail.hover === undefined ? {} : { hover: detail.hover },
         ...detail.notRunningNow === undefined ? {} : { notRunningNow: detail.notRunningNow },
       }
       return {

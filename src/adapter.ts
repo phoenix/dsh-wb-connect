@@ -191,6 +191,15 @@ function promotionCaption(info: WorkBuddyModelInfo): string | undefined {
   // window that has since opened or closed.
   const detail = promotionDetailOf(info)
   if (detail === undefined) return undefined
+  // THE UPSTREAM'S OWN SENTENCE WINS. It is the only source that can state a
+  // rule the schedule cannot express: `ds-discount-daytime-badge-202608`
+  // declares `daily: 0:00–23:59` (which reads as "discounted all day") while its
+  // copy says weekdays 09:00–12:00 and 14:00–18:00 are full price. A caption
+  // composed from the window alone therefore stated the wrong hours, and stated
+  // them confidently. Its absence is not fatal — the derived line below still
+  // carries the hours for entries that publish no copy.
+  const upstream = detail.hover?.textZh ?? detail.hover?.textEn
+  if (upstream !== undefined && upstream !== '') return upstream
   const parts: string[] = []
   if (detail.window !== undefined && detail.window !== '') {
     parts.push(detail.timezone === undefined || detail.timezone === ''

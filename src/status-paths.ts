@@ -205,6 +205,17 @@ export interface WorkBuddyWebPromotion {
   /** Multiplier applied while running; absent for a label-only entry. */
   factor?: number
   /**
+   * The upstream's own sentence about the offer, both languages as published.
+   *
+   * Carried verbatim rather than folded into one string: the card renders
+   * through the browser locale and the picker has none, so each surface picks
+   * the language it is already using. This is also the only field that can
+   * state a rule the window cannot — `ds-discount-daytime-badge-202608`
+   * declares a plain 24-hour window while its own copy says weekdays
+   * 09:00–12:00 and 14:00–18:00 are full price.
+   */
+  hover?: { textZh?: string, textEn?: string }
+  /**
    * The badge stands but the discount is not running right now: the price on
    * screen is the full one. Stated explicitly because a night badge beside a
    * full price is exactly the pairing that used to look like a bug.

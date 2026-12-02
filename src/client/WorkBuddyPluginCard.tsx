@@ -312,6 +312,17 @@ function promotionHint(
   t: WorkBuddyPluginCardInjected['t'],
 ): string | undefined {
   if (promotion === undefined) return undefined
+  // THE UPSTREAM'S OWN SENTENCE WINS. Localizing a derived line would still
+  // describe the wrong hours whenever the feed states a rule its `daily` window
+  // cannot express (weekday peak hours under a plain 24-hour window), so an
+  // entry that publishes copy is quoted, not paraphrased.
+  //
+  // Language: the CN feed — the only one that publishes `hover` today — writes
+  // `textZh`, so that is preferred; `textEn` is the fallback. Neither is a
+  // translation of the other by this plugin, which is the point: quoting is
+  // faithful in both directions and paraphrasing was what went wrong.
+  const upstream = promotion.hover?.textZh ?? promotion.hover?.textEn
+  if (upstream !== undefined && upstream !== '') return upstream
   const parts: string[] = []
   if (promotion.window !== undefined) {
     parts.push(promotion.window === '' ? t('promoWindow', { window: promotion.window, timezone: '' })
