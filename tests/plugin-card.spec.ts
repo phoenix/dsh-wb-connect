@@ -1,3 +1,5 @@
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -71,7 +73,7 @@ describe('WorkBuddy plugin card', () => {
     // The card only reads `t`; the remaining props belong to the slot that
     // mounts it in DSH, so the test supplies the one it uses.
     const props = { t, ...variant === undefined ? {} : { variant } } as unknown as Parameters<typeof WorkBuddyPluginCard>[0]
-    await act(async () => { view = create(createElement(WorkBuddyPluginCard, props)) })
+    await act(async () => { view = renderForTest(createElement(WorkBuddyPluginCard, props)) })
     await act(async () => { view!.root.findAllByType('button')[0]!.props.onClick() })
   }
 

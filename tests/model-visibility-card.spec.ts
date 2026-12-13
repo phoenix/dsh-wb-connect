@@ -1,3 +1,5 @@
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -126,7 +128,7 @@ describe('model visibility card controls', () => {
   /** Mount, expand, and switch to the context tab where the controls live. */
   async function mount(variant = CN_CARD_VARIANT): Promise<void> {
     const props = { t, variant } as unknown as Parameters<typeof WorkBuddyPluginCard>[0]
-    await act(async () => { view = create(createElement(WorkBuddyPluginCard, props)) })
+    await act(async () => { view = renderForTest(createElement(WorkBuddyPluginCard, props)) })
     await act(async () => { view!.root.findAllByType('button')[0]!.props.onClick() })
     const tab = view!.root.findAllByType('button').find(node => node.children.join('') === en.tabContext)
     if (tab === undefined) throw new Error('context tab not found')

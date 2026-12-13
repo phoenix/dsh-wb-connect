@@ -1,3 +1,5 @@
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -31,14 +33,14 @@ describe('Composer model probe', () => {
   const directory = {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-  } as WorkBuddyProbeControlProps['directory']
+  } as unknown as WorkBuddyProbeControlProps['directory']
   const t: WorkBuddyProbeControlProps['t'] = (key, params = {}) =>
     Object.entries(params).reduce((text, [name, value]) => text.replace(`{${name}}`, String(value)), en[key] as string)
 
   function select(nextProvider: string, nextModel: string) {
     provider = nextProvider
     model = nextModel
-    state = { current: { provider, model }, status: 'ready', groups: [], failures: [], error: null, routable: true }
+    state = { current: { provider, model }, status: 'ready', groups: [], failures: [], error: null, routable: true, pending: null }
     listeners.forEach(listener => listener())
   }
 
@@ -99,7 +101,7 @@ describe('Composer model probe', () => {
   })
 
   async function mount() {
-    await act(async () => { view = create(createElement(WorkBuddyProbeControl, { directory, t })) })
+    await act(async () => { view = renderForTest(createElement(WorkBuddyProbeControl, { directory, t })) })
   }
 
   const posts = () => request.mock.calls.filter(([, init]) => init?.method === 'POST')

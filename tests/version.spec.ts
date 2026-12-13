@@ -69,12 +69,13 @@ describe('peer manifest declares the supported DSH line', () => {
    * nobody verified. Since 0.7.0 the seven DSH service peers were pinned to
    * exactly the cores this release was smoke-tested on.
    *
-   * Policy reversal (this change, owner decision): DSH publishes RCs of the
-   * same line frequently, so the plugin now supports the whole 0.2.2 line —
-   * every prerelease and the release — instead of one smoke-tested core.
-   * #69's lesson is not dropped, it moved to the upper bound: the range must
-   * close the line (`<=0.2.2`, never a bare `<0.2.3`, because the gate
-   * matches with includePrerelease and would admit 0.2.3-rc.x). The full
+   * Policy reversal (owner decision, kept from the 0.2.2 line): DSH
+   * publishes RCs of the same line frequently, so the plugin supports the
+   * whole 0.3.0–0.3.1 line — every prerelease of both — instead of one
+   * smoke-tested core. #69's lesson is not dropped, it moved to the upper
+   * bound: the range must close the line (`<=0.3.1-rc.1`, never a bare
+   * `<0.3.2`, because the gate matches with includePrerelease and would
+   * admit 0.3.2-rc.x). The full
    * gate matrix lives in dsh-version-compat.spec.ts. Desktop acceptance
    * testing still applies to every version the line admits.
    *
@@ -97,12 +98,12 @@ describe('peer manifest declares the supported DSH line', () => {
     '@deepseek-ai/dsh-settings',
   ] as const
 
-  it('each DSH service peer declares the 0.2.2 line range', () => {
+  it('each DSH service peer declares the 0.3 line range', () => {
     const pkg = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     ) as { peerDependencies: Record<string, string> }
     for (const name of DSH_SERVICE_PEERS) {
-      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('>=0.2.2-0 <=0.2.2')
+      expect(pkg.peerDependencies[name], `${name} missing from peerDependencies`).toBe('>=0.3.0-rc.1 <=0.3.1-rc.1')
     }
   })
 
@@ -112,7 +113,7 @@ describe('peer manifest declares the supported DSH line', () => {
     const pkg = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     ) as { peerDependencies: Record<string, string>, devDependencies: Record<string, string> }
-    expect(pkg.devDependencies['@deepseek-ai/dsh-atomic-write']).toBe('>=0.2.2-0 <=0.2.2')
+    expect(pkg.devDependencies['@deepseek-ai/dsh-atomic-write']).toBe('>=0.3.0-rc.1 <=0.3.1-rc.1')
     expect(pkg.peerDependencies['@deepseek-ai/dsh-atomic-write']).toBeUndefined()
   })
 
@@ -130,13 +131,13 @@ describe('peer manifest declares the supported DSH line', () => {
     // pi-ai at the profile root wins bare-specifier resolution and the plugin
     // loads the wrong generation. A regular dependency installs beside the
     // plugin and resolves first, whatever the profile root holds.
-    expect(pkg.dependencies?.['@earendil-works/pi-ai']).toBe('1.3.0')
+    expect(pkg.dependencies?.['@earendil-works/pi-ai']).toBe('^1.9.0')
     expect(
       pkg.peerDependencies['@earendil-works/pi-ai'],
       'pi-ai must not also be a peer: a peer declaration is what allowed the hoisted copy to win',
     ).toBeUndefined()
     // The dev entry keeps local builds and tests on the same generation, and
-    // stays exact so no caret can widen the supported set by itself.
-    expect(pkg.devDependencies['@earendil-works/pi-ai']).toBe('1.3.0')
+    // matches the runtime range so the two never drift apart.
+    expect(pkg.devDependencies['@earendil-works/pi-ai']).toBe('^1.9.0')
   })
 })

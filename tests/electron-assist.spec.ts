@@ -1,3 +1,5 @@
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -67,7 +69,7 @@ describe('#48 card assist block', () => {
         t: t as WorkBuddyPluginCardProps['t'],
         ...variant === undefined ? {} : { variant },
       } as unknown as Parameters<typeof WorkBuddyPluginCard>[0]
-      view = create(createElement(WorkBuddyPluginCard, props))
+      view = renderForTest(createElement(WorkBuddyPluginCard, props))
     })
     // Expand the card; the body is where the block lives.
     await act(async () => { view!.root.findAllByType('button')[0]!.props.onClick() })

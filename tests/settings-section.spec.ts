@@ -8,6 +8,8 @@
  * copy that would drift the first time a card is added.
  */
 
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -64,7 +66,7 @@ describe('the settings section', () => {
     stubOfflineFetch()
     let view: ReactTestRenderer | undefined
     await act(async () => {
-      view = create(createElement(WorkBuddySettingsPage, { close: () => {}, t: translate }))
+      view = renderForTest(createElement(WorkBuddySettingsPage, { close: () => {}, t: translate }))
     })
     const texts = textsOf(view!)
     for (const variant of CARD_VARIANTS) expect(texts).toContain(t(variant.titleKey))
@@ -81,8 +83,8 @@ describe('the settings section', () => {
     let section: ReactTestRenderer | undefined
     let shared: ReactTestRenderer | undefined
     await act(async () => {
-      section = create(createElement(WorkBuddySettingsPage, { close: () => {}, t: translate }))
-      shared = create(createElement(WorkBuddyCards, { t: translate }))
+      section = renderForTest(createElement(WorkBuddySettingsPage, { close: () => {}, t: translate }))
+      shared = renderForTest(createElement(WorkBuddyCards, { t: translate }))
     })
     expect(textsOf(section!)).toEqual(textsOf(shared!))
     section!.unmount()

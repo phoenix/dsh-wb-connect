@@ -101,11 +101,19 @@ const buttonStyle: CSSProperties = {
   fontSize: 14,
   cursor: 'pointer',
 }
+/**
+ * The paired fill/foreground tokens the host itself uses for a primary
+ * button: in dark theme the brand fill flips near-white, so the foreground
+ * token must flip with it. `label-on-brand` does not exist in the host
+ * theme — inheriting the #fff fallback on a white fill made 保存 invisible
+ * in dark mode.
+ */
 const primaryButtonStyle: CSSProperties = {
   ...buttonStyle,
-  border: '1px solid var(--dsw-alias-brand-primary, var(--dsw-alias-border-l2))',
-  background: 'var(--dsw-alias-brand-primary, var(--dsw-alias-bg-layer-1))',
-  color: 'var(--dsw-alias-label-on-brand, #fff)',
+  appearance: 'none',
+  border: '1px solid var(--dsw-alias-button-primary-fill, var(--dsw-alias-border-l2))',
+  background: 'var(--dsw-alias-button-primary-fill, var(--dsw-alias-bg-layer-1))',
+  color: 'var(--dsw-alias-label-primary-foreground, #fff)',
 }
 const statusLineStyle: CSSProperties = { margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' }
 const errorLineStyle: CSSProperties = { ...statusLineStyle, color: 'var(--dsw-alias-state-error-primary)' }

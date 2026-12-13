@@ -69,6 +69,20 @@ function materialiseSecondCopy(): { root: string; dir: string } {
   cpSync(source, dir, { recursive: true })
   const deps = join(dir, 'node_modules')
   mkdirSync(deps, { recursive: true })
+  // pi-ai 1.9+ splits its scoped helpers into sibling packages; the copy's
+  // own node_modules must carry them or its entry fails to load.
+  for (const name of ['pi-telemetry', 'pi-schema']) {
+    const from = join(store, '@earendil-works', name)
+    if (!existsSync(from)) continue
+    const dest = join(deps, '@earendil-works', name)
+    mkdirSync(dirname(dest), { recursive: true })
+    if (process.platform === 'win32') {
+      try { symlinkSync(from, dest, 'junction'); continue } catch { /* fall through to copy */ }
+    } else {
+      symlinkSync(from, dest, 'dir'); continue
+    }
+    cpSync(from, dest, { recursive: true })
+  }
   for (const name of ['zod', 'typebox', 'partial-json', 'openai', 'ws']) {
     const from = join(store, name)
     if (!existsSync(from)) continue

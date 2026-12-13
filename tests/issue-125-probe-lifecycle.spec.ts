@@ -1,3 +1,5 @@
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { Component, createElement, type ReactElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,18 +50,20 @@ function sessionStore() {
     current: { provider: string, model: string } | null | undefined
     status: string
     routable: boolean | null
-  } = { current: null, status: 'loading', routable: null }
+    pending: unknown
+  } = { current: null, status: 'loading', routable: null, pending: null }
   return {
     directory: {
       getSnapshot: () => state,
       subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-    } as WorkBuddyProbeControlProps['directory'],
+    } as unknown as WorkBuddyProbeControlProps['directory'],
     /** Land the session's projection, the way the host's syncInputs does. */
     arrive(current: { provider: string, model: string } | null | undefined): void {
       state = {
         current,
         status: current === null || current === undefined ? 'loading' : 'ready',
         routable: current == null ? null : true,
+        pending: null,
       }
       listeners.forEach(listener => listener())
     },
@@ -99,7 +103,7 @@ describe('Composer seat across session lifecycle (#125 / #132, rev 2 safety)', (
 
   async function mount(directory: WorkBuddyProbeControlProps['directory']): Promise<ReactTestRenderer> {
     let view: ReactTestRenderer | undefined
-    await act(async () => { view = create(createElement(WorkBuddyProbeControl, { directory, t })) })
+    await act(async () => { view = renderForTest(createElement(WorkBuddyProbeControl, { directory, t })) })
     views.push(view!)
     return view!
   }
@@ -283,7 +287,7 @@ describe('Composer seat across session lifecycle (#125 / #132, rev 2 safety)', (
     async function mountBehindBoundary(directory: WorkBuddyProbeControlProps['directory']): Promise<ReactTestRenderer> {
       let view: ReactTestRenderer | undefined
       await act(async () => {
-        view = create(createElement(SlotErrorBoundaryReplica, null,
+        view = renderForTest(createElement(SlotErrorBoundaryReplica, null,
           createElement(WorkBuddyProbeControl, { directory, t })))
       })
       views.push(view!)
@@ -309,7 +313,7 @@ describe('Composer seat across session lifecycle (#125 / #132, rev 2 safety)', (
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
         await act(async () => {
-          view = create(createElement(SlotErrorBoundaryReplica, null, createElement(Boom)))
+          view = renderForTest(createElement(SlotErrorBoundaryReplica, null, createElement(Boom)))
         })
         views.push(view!)
       } finally {

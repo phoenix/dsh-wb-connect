@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+// DSH 0.3 moved `SlotCore` behind the browser module loader; the package
+// root is an empty Host entry, so construct it from the shipped source.
+import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'
 import { CARD_VARIANTS } from '../src/client/WorkBuddyPluginCard.tsx'
 
 /**

@@ -13,5 +13,8 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.spec.ts'],
     environment: 'node',
+    // (No setupFiles: the `IS_REACT_ACT_ENVIRONMENT` flag React 19's act()
+    // needs is set at the top of each component-driving spec, before its
+    // react-test-renderer import — see tests/setup-react-act.ts.)
   },
 })

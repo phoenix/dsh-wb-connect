@@ -605,8 +605,10 @@ describe('request-image contract across host generations', () => {
         // drain
       }
     }).rejects.toThrow('PAST_VALIDATION')
-    // The 0.1.6 target shape reached the store with only the budget added.
-    expect(observed).toMatchObject({ width: 1, height: 1, maxBytes: 1_048_576, maxPixels: 4_194_304 })
+    // The target shape reached the store with only the budget added. Since
+    // pi-ai 1.9 the per-image target carries no maxBytes of its own — the
+    // byte cap comes from the route budget the wrapper fills in.
+    expect(observed).toMatchObject({ width: 1, height: 1, maxPixels: 4_194_304 })
   })
 
   it('replaces a present-but-non-positive maxPixels with the route budget', async () => {

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import TestRenderer, { act } from 'react-test-renderer'
 import type { ReactTestRendererJSON } from 'react-test-renderer'
@@ -39,7 +41,15 @@ function render(snapshot: WorkBuddyUpdateSnapshot): ReactTestRendererJSON | null
     refresh: async () => {},
     dismiss: () => {},
   }
-  const json = TestRenderer.create(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore })).toJSON()
+  // React 19 does not commit a bare `create()` outside act(); render inside
+  // it (as the manifest-drift specs below already do) and unmount right away,
+  // since only the JSON snapshot is asserted on.
+  let renderer!: TestRenderer.ReactTestRenderer
+  act(() => {
+    renderer = renderForTest(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore }))
+  })
+  const json = renderer.toJSON()
+  act(() => { renderer.unmount() })
   return Array.isArray(json) ? (json[0] ?? null) : json
 }
 
@@ -89,7 +99,10 @@ describe('the floating update seat', () => {
       refresh,
       dismiss,
     }
-    const renderer = TestRenderer.create(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore }))
+    let renderer!: TestRenderer.ReactTestRenderer
+    act(() => {
+      renderer = renderForTest(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore }))
+    })
     const root = renderer.root
     // Click "re-check after upgrading".
     const recheck = root.findAll(node => Array.isArray(node.children) && node.children.includes(en.recheckAfterUpgrade))[0]
@@ -152,7 +165,7 @@ describe('manifest drift delivery', () => {
       return text
     }
     let renderer!: TestRenderer.ReactTestRenderer
-    act(() => { renderer = TestRenderer.create(createElement(WorkBuddyUpdateOverlay, { updater: store, t })) })
+    act(() => { renderer = renderForTest(createElement(WorkBuddyUpdateOverlay, { updater: store, t })) })
     renderers.push(renderer)
     return renderer
   }

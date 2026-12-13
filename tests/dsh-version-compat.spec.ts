@@ -15,11 +15,11 @@ import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
  *   - otherwise every `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer range is
  *     checked individually;
  *   - matching is `semver.satisfies(runtime, range, { includePrerelease: true })`,
- *     so the upper bound must close the line explicitly (`<=0.2.2` or
- *     `<0.2.3-0`): a plain `<0.2.3` also swallows `0.2.3-rc.x`.
+ *     so the upper bound must close the line explicitly (`<=0.3.1-rc.1`):
+ *     a plain `<0.3.2` also swallows `0.3.2-rc.x`.
  *
- * This plugin's promise: the whole DSH 0.2.2 line — every prerelease and the
- * release — and nothing from the neighbouring lines.
+ * This plugin's promise: the DSH 0.3.0–0.3.1 line — every prerelease of
+ * both — and nothing from the neighbouring lines.
  */
 
 const manifest = JSON.parse(
@@ -30,10 +30,10 @@ const manifest = JSON.parse(
   devDependencies?: Record<string, string>
 }
 
-/** DSH versions this plugin supports: the 0.2.2 line, prereleases and release. */
-const supported = ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2']
+/** DSH versions this plugin supports: the 0.3.0–0.3.1 line, prereleases included. */
+const supported = ['0.3.0-rc.1', '0.3.1-rc.1']
 /** DSH versions outside that line must stay refused, including the previous line and the next line's RCs. */
-const refused = ['0.2.0', '0.2.1', '0.2.1-rc.5', '0.2.3-rc.1', '0.2.3', '0.3.0']
+const refused = ['0.2.2', '0.3.0-alpha.1', '0.3.2-rc.1', '0.3.2', '0.4.0']
 
 /** The DSH peer packages the fallback gate checks when `engines.dsh` is absent. */
 const dshPeers = Object.keys(manifest.peerDependencies ?? {}).filter(

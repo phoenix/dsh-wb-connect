@@ -1,3 +1,5 @@
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -191,7 +193,7 @@ describe('WorkBuddyPluginCard', () => {
         t: t as Parameters<typeof WorkBuddyPluginCard>[0]['t'],
         ...variant === undefined ? {} : { variant },
       } as unknown as Parameters<typeof WorkBuddyPluginCard>[0]
-      view = create(createElement(WorkBuddyPluginCard, props))
+      view = renderForTest(createElement(WorkBuddyPluginCard, props))
     })
     await act(async () => { buttons()[0]!.props.onClick() })
   }
@@ -517,10 +519,10 @@ describe('WorkBuddyProbeControl', () => {
   const directory = {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-  } as WorkBuddyProbeControlProps['directory']
+  } as unknown as WorkBuddyProbeControlProps['directory']
 
   beforeEach(() => {
-    state = { current: { provider: 'workbuddy', model: 'glm-5.2' }, status: 'ready', groups: [], failures: [], error: null, routable: true }
+    state = { current: { provider: 'workbuddy', model: 'glm-5.2' }, status: 'ready', groups: [], failures: [], error: null, routable: true, pending: null }
   })
 
   afterEach(() => {
@@ -531,7 +533,7 @@ describe('WorkBuddyProbeControl', () => {
 
   async function mount(): Promise<void> {
     await act(async () => {
-      view = create(createElement(WorkBuddyProbeControl, { directory, t: t as WorkBuddyProbeControlProps['t'] }))
+      view = renderForTest(createElement(WorkBuddyProbeControl, { directory, t: t as WorkBuddyProbeControlProps['t'] }))
     })
   }
 

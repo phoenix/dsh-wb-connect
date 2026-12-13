@@ -5,6 +5,7 @@ DSH 插件：把 WorkBuddy 桌面 App 的模型接入 DeepSeek Harness。fork �
 ## 铁律
 
 - **`lib/` 构建产物必须随源码提交**：git 直装不跑 `prepack`。改 `src/` → `pnpm check` → `git add lib/` 一起提交，否则装到陈旧 lib、改了不生效。
+- **本机安装方式（desktop profile）**：不要用本地目录/link 安装（`install_bundle` 传仓库路径会装成 `link:` junction）。正确做法是先在 profile 的 `node_modules\dsh-workbuddy-connect` 留一份真实安装目录，再把仓库的新 `lib/`、`package.json`、`cordis.patch.yml` 等运行时文件直接覆盖进去，最后重启/重载宿主验证；这样不污染 profile 的 `package.json` 版本来源。
 - 只用 pnpm；中文 Conventional Commits；UTF-8 无 BOM；最小侵入；提交前 `git diff --ignore-cr-at-eol` 验真差（Windows CRLF 陷阱）。
 - 测试 `pnpm vitest run`（TDD）。
 - **已知环境挂，看到即跳过，不要重试、不要"修"、不要为它改生产常量**（详见下节）。

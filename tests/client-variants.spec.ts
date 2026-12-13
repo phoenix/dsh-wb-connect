@@ -1,3 +1,5 @@
+import './setup-react-act.ts'
+import { renderForTest } from './helpers/render-for-test.ts'
 import { createElement } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -91,7 +93,7 @@ describe('plugin card per variant', () => {
         t: t as WorkBuddyPluginCardProps['t'],
         ...variant === undefined ? {} : { variant },
       } as unknown as Parameters<typeof WorkBuddyPluginCard>[0]
-      view = create(createElement(WorkBuddyPluginCard, props))
+      view = renderForTest(createElement(WorkBuddyPluginCard, props))
     })
   }
 
@@ -141,10 +143,10 @@ describe('composer control provider routing', () => {
   const directory = {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
-  } as WorkBuddyProbeControlProps['directory']
+  } as unknown as WorkBuddyProbeControlProps['directory']
 
   function select(provider: string, model: string): void {
-    state = { current: { provider, model }, status: 'ready', groups: [], failures: [], error: null, routable: true }
+    state = { current: { provider, model }, status: 'ready', groups: [], failures: [], error: null, routable: true, pending: null }
     listeners.forEach(listener => listener())
   }
 
@@ -174,7 +176,7 @@ describe('composer control provider routing', () => {
 
   async function mount(): Promise<void> {
     await act(async () => {
-      view = create(createElement(WorkBuddyProbeControl, { directory, t: t as WorkBuddyProbeControlProps['t'] }))
+      view = renderForTest(createElement(WorkBuddyProbeControl, { directory, t: t as WorkBuddyProbeControlProps['t'] }))
     })
   }
 

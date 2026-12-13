@@ -31,10 +31,16 @@ export const WORKBUDDY_STREAM_IDLE_TIMEOUT_MS = 300_000
  * them required in 0.1.1-rc.2, and the retained-image count pair joined them
  * in 0.2.2. They bound requests to models whose catalog entry declares
  * `supportsImages`; text-only models never receive images.
+ *
+ * `requestImageBudgetCount` joined the type in 0.3.0: the aggregate budget is
+ * split into a fixed number of equal shares (host default 20), so each image
+ * gets `maxRequestImageBytes / requestImageBudgetCount` base64 bytes. The
+ * hand-built profile carries the host default explicitly.
  */
 const REQUEST_IMAGE_BUDGETS = {
   maxRequestImageBytes: 20_971_520,
   maxRequestImages: 50,
+  requestImageBudgetCount: 20,
   imageOffloadCountQuantum: 10,
   requestImagePixelBudget: 4_194_304,
   requestImageMaxBytes: 1_048_576,
