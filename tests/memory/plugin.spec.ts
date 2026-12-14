@@ -164,7 +164,10 @@ describe('hot memory prompt section', () => {
     const h = harness(join(root, 'repo'), join(root, 'home'))
     const text = memorySectionText(h.deps.store)
     expect(text).toContain('memory_recall')
-    expect(text).toMatch(/上次|之前|以前|又挂|同样的问题/)
+    // The trigger is a general ownership rule (recall before touching
+    // machine-bound problems), not a maintained phrase list.
+    expect(text).toContain('本机相关')
+    expect(text).toContain('先 recall')
   })
 
   it('forbids silently skipping recall when cold memory is unreachable', () => {
@@ -189,13 +192,13 @@ describe('hot memory prompt section', () => {
     expect(text.indexOf('用户偏好')).toBeLessThan(text.indexOf('当前项目'))
   })
 
-  it('keeps a machine fact in the user scope, named in the text', async () => {
+  it('renders the user scope under a heading that no longer promises machine facts', async () => {
     const root = scratch()
     const h = harness(join(root, 'repo'), join(root, 'home'))
-    await h.deps.store.update('user', { operation: 'add', section: '本机环境', text: '公司机路径用 D 盘' })
+    await h.deps.store.update('user', { operation: 'add', section: '用户偏好', text: '公司机路径用 D 盘' })
     const text = memorySectionText(h.deps.store)
     expect(text).toContain('公司机路径用 D 盘')
-    expect(text).toContain('用户偏好与本机环境')
+    expect(text).toContain('用户偏好与长期约定')
   })
 
   it('marks injected memory as background rather than current truth', async () => {

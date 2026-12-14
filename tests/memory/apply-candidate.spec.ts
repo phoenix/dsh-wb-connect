@@ -40,6 +40,7 @@ function brainStub() {
         return { accepted: true, detail: 'queued' }
       }),
       recall: vi.fn(async () => []),
+      invalidate: vi.fn(async () => ({ status: 'invalidated' as const, detail: 'stub' })),
     },
   }
 }

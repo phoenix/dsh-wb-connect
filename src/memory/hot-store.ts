@@ -63,6 +63,11 @@ export interface MemoryWriteResult {
   readonly limit: number
   /** Set when the file is inside Git and not excluded; the caller should relay it. */
   readonly warning?: string
+  /**
+   * Set when the write lands within 20% of the limit, so the caller can free
+   * space on the next write instead of hitting the hard rejection blind.
+   */
+  readonly nearLimit?: string
 }
 
 /** A file read back from disk. */
@@ -311,7 +316,14 @@ export class HotStore {
       }
       await writeFileAtomic(path, markdown, { mode: 0o600 })
       const warning = this.#trackingWarning(scope, path)
-      return { scope, path, length, limit, ...(warning === undefined ? {} : { warning }) }
+      const nearLimit = length >= Math.ceil(limit * 0.8)
+        ? `已用 ${length}/${limit} 字符（剩 ${limit - length}），接近上限：下次写入前先压缩或 invalidate 低价值的旧条目，避免整批被拒。`
+        : undefined
+      return {
+        scope, path, length, limit,
+        ...(warning === undefined ? {} : { warning }),
+        ...(nearLimit === undefined ? {} : { nearLimit }),
+      }
     })
   }
 
@@ -352,7 +364,7 @@ export function renderHotMemory(parts: readonly MemorySnapshot[]): string {
   const usable = parts.filter(part => part.markdown.trim() !== '')
   if (usable.length === 0) return ''
   const blocks = usable.map(part => {
-    const heading = part.scope === 'user' ? '用户偏好与本机环境' : '当前项目'
+    const heading = part.scope === 'user' ? '用户偏好与长期约定' : '当前项目'
     return `### ${heading}\n\n${part.markdown.trim()}`
   })
   return blocks.join('\n\n')

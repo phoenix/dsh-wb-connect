@@ -158,6 +158,11 @@ interface MemoryWriteResult {
   readonly limit: number;
   /** Set when the file is inside Git and not excluded; the caller should relay it. */
   readonly warning?: string;
+  /**
+   * Set when the write lands within 20% of the limit, so the caller can free
+   * space on the next write instead of hitting the hard rejection blind.
+   */
+  readonly nearLimit?: string;
 }
 /** A file read back from disk. */
 interface MemorySnapshot {
@@ -513,12 +518,35 @@ declare const SCOPE_VALUES: readonly ["user", "project", "brain"];
 type ToolScope = (typeof SCOPE_VALUES)[number];
 /** One brain-memory hit, as this plugin reports it. */
 interface BrainMemoryHit {
+  /** Server-side unit id; present so an ambiguous match can be retried by id. */
+  readonly id?: string;
   readonly text: string;
   readonly kind?: string;
   readonly project?: string;
   readonly machine?: string;
   readonly observedAt?: string;
 }
+/** One candidate a brain invalidate could not pin down to a single unit. */
+interface BrainInvalidateCandidate {
+  readonly id?: string;
+  readonly text: string;
+}
+/** What a brain invalidate resolved to. */
+type BrainInvalidateOutcome = {
+  readonly status: 'invalidated';
+  readonly id?: string;
+  readonly detail: string;
+} | {
+  readonly status: 'ambiguous';
+  readonly candidates: readonly BrainInvalidateCandidate[];
+  readonly detail: string;
+} | {
+  readonly status: 'not_found';
+  readonly detail: string;
+} | {
+  readonly status: 'rejected';
+  readonly detail: string;
+};
 /** The brain-memory port. Absent when Hindsight is not configured. */
 interface BrainMemoryPort {
   recall(input: {
@@ -537,6 +565,19 @@ interface BrainMemoryPort {
     accepted: boolean;
     detail: string;
   }>;
+  /**
+   * Invalidate one knowledge-base entry.
+   *
+   * `id` wins when present (it is the only unambiguous address); `match` is the
+   * entry text or a unique prefix, mirroring hot memory's `locateEntry`.
+   * Ambiguity is reported, never guessed: the caller retries with a candidate
+   * `id` or a longer unique `match`.
+   */
+  invalidate(input: {
+    match?: string;
+    id?: string;
+    section?: string;
+  }): Promise<BrainInvalidateOutcome>;
 }
 /** The raw-history port, backed by DSH's own session query service. */
 interface HistoryPort {
@@ -1092,8 +1133,6 @@ interface Config {
   coldMemoryEnabled?: boolean;
   /** Whether a substantive completed turn triggers one bounded extraction. */
   autoExtractionEnabled?: boolean;
-  /** Whether an explicit history request triggers recall automatically. */
-  autoRecallEnabled?: boolean;
   /** Character budget for user hot memory. */
   userCharLimit?: number;
   /** Character budget for project hot memory. */
@@ -1500,6 +1539,25 @@ declare class HindsightAdapter implements BrainMemoryPort {
     accepted: boolean;
     detail: string;
   }>;
+  /**
+   * Invalidate one entry in the bank (soft-delete: excluded from recall).
+   *
+   * Resolution mirrors hot memory's `locateEntry`: an exact text hit wins, a
+   * unique prefix is accepted, anything else is reported with candidates
+   * instead of guessed. An `id` skips the search entirely — it is the only
+   * unambiguous address, which is why an ambiguous result carries ids.
+   *
+   * Observations are derived and cannot be curated directly, so an observation
+   * is resolved through its source facts: exactly one source is invalidated,
+   * several are reported as candidates.
+   * @param input - `id` wins over `match`; `section` is accepted for symmetry with hot memory and ignored here.
+   * @returns the outcome; HTTP failures are reported as `rejected`.
+   */
+  invalidate(input: {
+    match?: string;
+    id?: string;
+    section?: string;
+  }): Promise<BrainInvalidateOutcome>;
 }
 //#endregion
 //#region src/memory/session-history.d.ts

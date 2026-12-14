@@ -111,6 +111,17 @@ describe('capacity', () => {
       .rejects.toThrow(/limit/i)
   })
 
+  it('warns when a write lands within 20% of the limit', async () => {
+    const project = join(scratch(), 'repo')
+    const store = new HotStore({ projectRoot: project, userRoot: scratch(), projectCharLimit: 100 })
+    const result = await store.update('project', {
+      operation: 'add', section: '项目约定', text: 'x'.repeat(70),
+    })
+    // 70 + heading overhead crosses 80% of 100, but stays under the limit.
+    expect(result.length).toBeLessThanOrEqual(100)
+    expect(result.nearLimit).toContain('接近上限')
+  })
+
   it('accepts an atomic batch that shrinks before it grows', async () => {
     const project = join(scratch(), 'repo')
     const store = new HotStore({ projectRoot: project, userRoot: scratch(), projectCharLimit: 60 })

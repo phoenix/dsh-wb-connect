@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { memoryJournalTool, memoryUpdateTool } from '../../src/memory/tools.ts'
+import { memoryJournalTool, memoryUpdateTool, type BrainInvalidateOutcome, type BrainMemoryPort } from '../../src/memory/tools.ts'
 import { journalDate, journalDirFor, journalFilePath, listJournalDates } from '../../src/memory/journal.ts'
 import { HotStore } from '../../src/memory/hot-store.ts'
 import { DENSITY_RULES, ENTRY_RULES } from '../../src/memory/wording.ts'
@@ -98,7 +98,7 @@ describe('memory_journal write', () => {
     expect(update.description).toContain('machine')
     expect(update.description).toContain('只对某台机器成立')
     expect(update.description).toContain('scope=brain')
-    expect(update.description).toContain('本地文件')
+    expect(update.description).toContain('每会话都会注入')
     // The parameter hint must draw the same line as the description above.
     const machineSchema = (update.parameters as { properties: Record<string, { description?: string }> })
       .properties.machine
@@ -214,6 +214,70 @@ describe('memory_journal without a project', () => {
     const read = await tool.execute({ action: 'read' } as never, {} as never)
     expect((write as { ok: boolean }).ok).toBe(false)
     expect((read as { ok: boolean }).ok).toBe(false)
+  })
+})
+
+describe('memory_update scope=brain invalidate', () => {
+  function brainStub(outcome: BrainInvalidateOutcome) {
+    const invalidate = vi.fn(async () => outcome)
+    const brain: BrainMemoryPort = {
+      recall: vi.fn(async () => []),
+      retain: vi.fn(async () => ({ accepted: true, detail: 'queued' })),
+      invalidate,
+    }
+    return { brain, invalidate }
+  }
+
+  function updateTool(brain: BrainMemoryPort) {
+    const root = scratch()
+    return memoryUpdateTool({
+      store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
+      logger: { warn: vi.fn(), info: vi.fn() },
+      brain,
+    })
+  }
+
+  it('rejects brain invalidate without match or id, before calling the bank', async () => {
+    const { brain, invalidate } = brainStub({ status: 'invalidated', detail: 'x' })
+    const update = updateTool(brain)
+    const value = await update.execute(
+      { operation: 'invalidate', scope: 'brain', section: '排障结论' } as never, {} as never,
+    ) as Record<string, unknown>
+    expect(value.status).toBe('rejected')
+    expect(String(value.detail)).toContain('需要 match')
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('forwards match and id to the brain port and reports the invalidated id', async () => {
+    const { brain, invalidate } = brainStub({ status: 'invalidated', id: 'world-1', detail: '已在知识库中作废' })
+    const update = updateTool(brain)
+    const value = await update.execute(
+      { operation: 'invalidate', scope: 'brain', section: '排障结论', match: '甲', id: 'world-1' } as never, {} as never,
+    ) as Record<string, unknown>
+    expect(value.status).toBe('written')
+    expect(value.id).toBe('world-1')
+    expect(String(value.detail)).toContain('已在知识库中作废')
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ match: '甲', id: 'world-1' }))
+  })
+
+  it('surfaces an ambiguous outcome as a rejection with the candidate detail', async () => {
+    const detail = '「甲」命中 2 条，请指定 id 再试：\n1. [a-1] 甲条目：规则一'
+    const { brain } = brainStub({ status: 'ambiguous', candidates: [{ id: 'a-1', text: '甲条目：规则一' }], detail })
+    const update = updateTool(brain)
+    const value = await update.execute(
+      { operation: 'invalidate', scope: 'brain', section: '排障结论', match: '甲' } as never, {} as never,
+    ) as Record<string, unknown>
+    expect(value.status).toBe('rejected')
+    expect(String(value.detail)).toContain('请指定 id')
+    expect(String(value.detail)).toContain('a-1')
+  })
+
+  it('advertises the brain invalidate contract in the description', async () => {
+    const { brain } = brainStub({ status: 'invalidated', detail: 'x' })
+    const update = updateTool(brain)
+    expect(update.description).toContain('scope=brain')
+    expect(update.description).toContain('id 优先')
+    expect(update.description).toContain('多命中')
   })
 })
 

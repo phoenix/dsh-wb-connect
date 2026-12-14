@@ -248,8 +248,9 @@ export interface MemoryPlugin {
  *   — the user reads a confident answer and never learns memory was down.
  */
 const RECALL_CHECK_TEXT = [
-  '【动手前检查】用户提到「上次/之前/以前/又挂了/同样的问题/按上次那样」这类回溯表述，',
-  '或症状疑似历史问题复发时，动代码或给方案之前先调 memory_recall，不要凭印象作答。',
+  '【动手前检查】先调 memory_recall 再动手的情形：',
+  '- 遇到本机相关的环境问题（路径、盘符、工具、权限、版本与宿主差异等只跟这台机器有关的特定问题）时，先 recall 查本机标签的条目，别凭印象摸索。',
+  '- 用户提到回溯表述，或症状疑似历史问题复发时，先 recall 再动代码或给方案。',
   '带机器名的事实说明它只对那台机器成立，引用前先核对当前机器；知识库查不到再 memory_journal（action=read）。',
   'memory_recall 不可用或报错时必须如实告诉用户，不要静默跳过、也不要假装查过。',
 ].join('\n')
@@ -296,8 +297,8 @@ const WRITE_CHECK_TEXT = [
   '【回复前检查】这是让你自己记录，不是让你复述。',
   '对照下面几条，命中任何一条就先用工具写下来，再回复：',
   '- 用户立了规矩或交代了项目约定 → memory_update（scope=project）',
-  '- 用户表达了跨项目稳定的偏好，或本机环境事实 → memory_update（scope=user）',
-  '- 得到可复用的排障结论、外部服务约束、决策理由 → memory_update（scope=brain）',
+  '- 用户表达了跨项目、跨机器都成立的稳定偏好或长期规则 → memory_update（scope=user）',
+  '- 本机相关的公共开发信息（路径、盘符、已装工具、环境差异）、可复用的排障结论、外部服务约束、决策理由 → memory_update（scope=brain，带 machine 标签）',
   '- 完成了一段实质工作 → memory_journal（action=write）。实质工作包括：新建或改造功能、修 bug、',
   '  重构、出文档或报告、选定了技术方案、用户交代了约定。没有实质工作就不要写。',
   '- 执行脚本或命令时踩了自己能避免的坑 → memory_journal 记一条：下次怎么绕开。',
@@ -499,8 +500,6 @@ export interface Config {
   coldMemoryEnabled?: boolean
   /** Whether a substantive completed turn triggers one bounded extraction. */
   autoExtractionEnabled?: boolean
-  /** Whether an explicit history request triggers recall automatically. */
-  autoRecallEnabled?: boolean
   /** Character budget for user hot memory. */
   userCharLimit?: number
   /** Character budget for project hot memory. */
@@ -533,7 +532,6 @@ export const Config = z.object({
   hotMemoryEnabled: z.boolean().default(true).description('是否在新会话自动注入热记忆'),
   coldMemoryEnabled: z.boolean().default(false).description('是否启用 Hindsight 知识库（排障结论、决策、成果；需要先配置）'),
   autoExtractionEnabled: z.boolean().default(false).description('实质回合结束后是否自动提取（默认关闭：由主模型用 memory_update 自行记录，避免每轮一次冷调用）'),
-  autoRecallEnabled: z.boolean().default(true).description('历史意图是否自动触发召回'),
   userCharLimit: z.number().default(DEFAULT_USER_CHAR_LIMIT).description('用户热记忆字符上限'),
   projectCharLimit: z.number().default(DEFAULT_PROJECT_CHAR_LIMIT).description('项目热记忆字符上限'),
   hindsightUrl: z.string().description('Hindsight 服务地址'),

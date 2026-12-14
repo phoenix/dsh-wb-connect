@@ -121,6 +121,123 @@ describe('recall request shape', () => {
   })
 })
 
+describe('invalidate', () => {
+  const TARGET = '用户已卸载 dsh-dream-skin（梦幻皮肤）插件，其残留的 dream-skin.json 配置文件无需处理，因为插件卸载后该配置不再被读取使用。'
+  const WORLD_TEXT = '用户已卸载 dsh-dream-skin（梦幻皮肤）插件，其残留的 dream-skin.json 配置文件无需处理 | When: Thursday, September 24, 2026'
+
+  /** A fetch stand-in that serves the given rows and records every call. */
+  function invalidateRecorder(rows: Array<Record<string, unknown>>) {
+    const calls: Array<{ url: string; method: string; body: unknown }> = []
+    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body))
+      calls.push({ url, method, body })
+      if (method === 'GET' && url.includes('/memories/list')) {
+        return new Response(JSON.stringify({ items: rows, total: rows.length }), { status: 200 })
+      }
+      if (method === 'GET') {
+        const id = decodeURIComponent(url.split('/memories/')[1] ?? '')
+        const row = rows.find(candidate => candidate.id === id)
+        if (row === undefined) return new Response('nope', { status: 404 })
+        return new Response(JSON.stringify(row), { status: 200 })
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 })
+    }) as unknown as typeof fetch
+    return { calls, fetch: fake }
+  }
+
+  function adapter(rows: Array<Record<string, unknown>>) {
+    const { calls, fetch } = invalidateRecorder(rows)
+    return { calls, adapter: new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch }) }
+  }
+
+  /** Rows that carry `type`, the field GET actually returns on this server. */
+  function observationAndWorld() {
+    return [
+      { id: 'obs-1', type: 'observation', state: 'valid', source_memory_ids: ['world-1'], text: TARGET },
+      { id: 'world-1', type: 'world', state: 'valid', source_memory_ids: [], text: WORLD_TEXT },
+    ]
+  }
+
+  it('invalidates through the source fact when the exact match is an observation', async () => {
+    const { calls, adapter: brain } = adapter(observationAndWorld())
+    const outcome = await brain.invalidate({ match: TARGET })
+    expect(outcome.status).toBe('invalidated')
+    if (outcome.status === 'invalidated') expect(outcome.id).toBe('world-1')
+    const patches = calls.filter(call => call.method === 'PATCH')
+    expect(patches).toHaveLength(1)
+    expect(patches[0]?.url).toContain('/memories/world-1')
+    expect(patches[0]?.body).toEqual({ state: 'invalidated' })
+  })
+
+  it('reports an ambiguous match with candidate ids and text, and patches nothing', async () => {
+    const rows = [
+      { id: 'a-1', fact_type: 'world', state: 'valid', source_memory_ids: [], text: '甲条目：规则一' },
+      { id: 'a-2', fact_type: 'world', state: 'valid', source_memory_ids: [], text: '甲条目：规则二' },
+    ]
+    const { calls, adapter: brain } = adapter(rows)
+    const outcome = await brain.invalidate({ match: '甲条目' })
+    expect(outcome.status).toBe('ambiguous')
+    if (outcome.status === 'ambiguous') {
+      expect(outcome.candidates.map(candidate => candidate.id)).toEqual(['a-1', 'a-2'])
+      expect(outcome.detail).toContain('a-1')
+      expect(outcome.detail).toContain('甲条目：规则一')
+    }
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('reports not-found instead of pretending something was deleted', async () => {
+    const { calls, adapter: brain } = adapter([])
+    const outcome = await brain.invalidate({ match: '不存在的条目' })
+    expect(outcome.status).toBe('not_found')
+    if (outcome.status === 'not_found') expect(outcome.detail).toContain('未删除任何内容')
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('uses the id directly when one is given, without listing', async () => {
+    const { calls, adapter: brain } = adapter(observationAndWorld())
+    const outcome = await brain.invalidate({ id: 'world-1' })
+    expect(outcome.status).toBe('invalidated')
+    if (outcome.status === 'invalidated') expect(outcome.id).toBe('world-1')
+    expect(calls.some(call => call.url.includes('/memories/list'))).toBe(false)
+    expect(calls.filter(call => call.method === 'PATCH')).toHaveLength(1)
+  })
+
+  it('invalidates an already-invalidated entry without patching again', async () => {
+    const rows = [{ id: 'x-1', fact_type: 'world', state: 'invalidated', source_memory_ids: [], text: '已作废条目' }]
+    const { calls, adapter: brain } = adapter(rows)
+    const outcome = await brain.invalidate({ match: '已作废条目' })
+    expect(outcome.status).toBe('invalidated')
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('reports a multi-source observation as ambiguous instead of guessing a source', async () => {
+    const rows = [
+      { id: 'obs-9', type: 'observation', state: 'valid', source_memory_ids: ['s-1', 's-2'], text: '派生观察文本' },
+      { id: 's-1', type: 'world', state: 'valid', source_memory_ids: [], text: '源头一' },
+      { id: 's-2', type: 'world', state: 'valid', source_memory_ids: [], text: '源头二' },
+    ]
+    const { calls, adapter: brain } = adapter(rows)
+    const outcome = await brain.invalidate({ match: '派生观察文本' })
+    expect(outcome.status).toBe('ambiguous')
+    if (outcome.status === 'ambiguous') {
+      expect(outcome.candidates.map(candidate => candidate.id)).toEqual(['s-1', 's-2'])
+    }
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('reports a rejected outcome when the service fails', async () => {
+    const fake = (async () => new Response('boom', { status: 503 })) as unknown as typeof fetch
+    const brain = new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch: fake })
+    const outcome = await brain.invalidate({ match: '任意' })
+    expect(outcome.status).toBe('rejected')
+  })
+})
+
 describe('adapter requests', () => {
   it('sends the fixed budget and token cap on recall', async () => {
     const { calls, fetch } = recorder()

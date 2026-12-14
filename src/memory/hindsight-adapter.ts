@@ -17,7 +17,7 @@
  * @module memory/hindsight-adapter
  */
 
-import type { BrainMemoryHit, BrainMemoryPort } from './tools.ts'
+import type { BrainInvalidateCandidate, BrainInvalidateOutcome, BrainMemoryHit, BrainMemoryPort } from './tools.ts'
 
 /** Budget levels the service accepts. */
 type RecallBudget = 'low' | 'mid' | 'high'
@@ -137,6 +137,22 @@ interface RecallResponse {
   readonly results?: readonly RecallResult[]
 }
 
+/** One memory unit as the list and get endpoints return it. */
+interface MemoryUnitRow {
+  readonly id?: string
+  readonly text?: string
+  readonly type?: string
+  readonly fact_type?: string
+  readonly state?: string
+  readonly source_memory_ids?: readonly string[]
+}
+
+/** The list-response envelope. */
+interface ListMemoriesResponse {
+  readonly items?: readonly MemoryUnitRow[]
+  readonly total?: number
+}
+
 /**
  * Build the tag set written with every brain fact.
  *
@@ -232,23 +248,25 @@ export class HindsightAdapter implements BrainMemoryPort {
     this.#fetch = options.fetch ?? fetch
   }
 
+  #headers(): Record<string, string> {
+    return this.#options.token === undefined ? {} : { authorization: `Bearer ${this.#options.token}` }
+  }
+
   /**
    * Run one request with a timeout and a stable error shape.
    * @param path - path below the API root.
-   * @param init - request init.
+   * @param body - JSON body for POST/PATCH, ignored otherwise.
+   * @param method - HTTP method.
    * @returns the parsed JSON body.
    */
-  async #post<T>(path: string, body: unknown): Promise<T> {
+  async #request<T>(path: string, body: unknown, method: string): Promise<T> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.#options.timeoutMs ?? 8000)
     try {
       const response = await this.#fetch(`${this.#options.baseUrl}${path}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(this.#options.token === undefined ? {} : { authorization: `Bearer ${this.#options.token}` }),
-        },
-        body: JSON.stringify(body),
+        method,
+        headers: { 'content-type': 'application/json', ...this.#headers() },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
         signal: controller.signal,
       })
       if (!response.ok) {
@@ -258,6 +276,26 @@ export class HindsightAdapter implements BrainMemoryPort {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /** POST one JSON body to the bank API. */
+  async #post<T>(path: string, body: unknown): Promise<T> {
+    return this.#request<T>(path, body, 'POST')
+  }
+
+  /** Bank-scoped path with the bank id URL-encoded. */
+  #bankPath(suffix: string): string {
+    return `/v1/default/banks/${encodeURIComponent(this.#options.bankId)}${suffix}`
+  }
+
+  /** One GET against the bank API. */
+  async #get<T>(path: string): Promise<T> {
+    return this.#request<T>(path, undefined, 'GET')
+  }
+
+  /** One PATCH against the bank API. */
+  async #patch<T>(path: string, body: unknown): Promise<T> {
+    return this.#request<T>(path, body, 'PATCH')
   }
 
   /**
@@ -306,6 +344,7 @@ export class HindsightAdapter implements BrainMemoryPort {
       const machine = tagValue(result.tags, 'machine:')
       const observedAt = result.mentioned_at ?? result.occurred_start
       hits.push({
+        ...(result.id === undefined ? {} : { id: result.id }),
         text,
         ...(kind === undefined ? {} : { kind }),
         ...(project === undefined ? {} : { project }),
@@ -348,4 +387,135 @@ export class HindsightAdapter implements BrainMemoryPort {
       detail: '已提交到知识库队列。提交成功不等于已经可以召回；后台抽取完成后才会命中。',
     }
   }
+
+  /**
+   * Invalidate one entry in the bank (soft-delete: excluded from recall).
+   *
+   * Resolution mirrors hot memory's `locateEntry`: an exact text hit wins, a
+   * unique prefix is accepted, anything else is reported with candidates
+   * instead of guessed. An `id` skips the search entirely — it is the only
+   * unambiguous address, which is why an ambiguous result carries ids.
+   *
+   * Observations are derived and cannot be curated directly, so an observation
+   * is resolved through its source facts: exactly one source is invalidated,
+   * several are reported as candidates.
+   * @param input - `id` wins over `match`; `section` is accepted for symmetry with hot memory and ignored here.
+   * @returns the outcome; HTTP failures are reported as `rejected`.
+   */
+  async invalidate(input: {
+    match?: string
+    id?: string
+    section?: string
+  }): Promise<BrainInvalidateOutcome> {
+    const id = (input.id ?? '').trim()
+    const match = (input.match ?? '').trim()
+    try {
+      if (id !== '') return await this.#invalidateById(id)
+      if (match === '') {
+        return { status: 'rejected', detail: 'brain invalidate 需要 match 或 id。' }
+      }
+      return await this.#invalidateByMatch(match)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { status: 'rejected', detail: `知识库作废请求失败：${message}` }
+    }
+  }
+
+  /** Invalidate the unit with this id, resolving observations through their sources. */
+  async #invalidateById(id: string): Promise<BrainInvalidateOutcome> {
+    const unit = await this.#get<MemoryUnitRow>(this.#bankPath(`/memories/${encodeURIComponent(id)}`))
+    return this.#invalidateUnit(unit)
+  }
+
+  /** Invalidate a resolved unit; observations defer to their source facts. */
+  async #invalidateUnit(unit: MemoryUnitRow): Promise<BrainInvalidateOutcome> {
+    const id = unit.id ?? ''
+    const text = normalizeText(unit.text ?? '')
+    const type = unit.type ?? unit.fact_type ?? ''
+    if (unit.state === 'invalidated') {
+      return {
+        status: 'invalidated',
+        id,
+        detail: `该条目已是作废状态，未重复操作：${text}`,
+      }
+    }
+    if (type === 'observation') {
+      const sources = unit.source_memory_ids ?? []
+      if (sources.length === 0) {
+        return {
+          status: 'rejected',
+          detail: `命中的是派生观察（observation），无法直接作废，且它没有可追溯的源头事实：${text}`,
+        }
+      }
+      if (sources.length > 1) {
+        const candidates: BrainInvalidateCandidate[] = []
+        for (const sourceId of sources) {
+          const source = await this.#get<MemoryUnitRow>(
+            this.#bankPath(`/memories/${encodeURIComponent(sourceId)}`),
+          )
+          candidates.push({ id: source.id ?? sourceId, text: normalizeText(source.text ?? '') })
+        }
+        return {
+          status: 'ambiguous',
+          candidates,
+          detail: `命中的是派生观察，源头有 ${candidates.length} 条事实，请指定 id 作废其中一条：\n${candidateLines(candidates)}`,
+        }
+      }
+      const source = await this.#get<MemoryUnitRow>(
+        this.#bankPath(`/memories/${encodeURIComponent(sources[0]!)}`),
+      )
+      return this.#invalidateUnit(source)
+    }
+    await this.#patch(this.#bankPath(`/memories/${encodeURIComponent(id)}`), { state: 'invalidated' })
+    return {
+      status: 'invalidated',
+      id,
+      detail: `已在知识库中作废（软删除，之后不会再被召回；条目本身仍保留在库中备查）：${text}`,
+    }
+  }
+
+  /** Locate a unit by text and invalidate it when the match is unique. */
+  async #invalidateByMatch(match: string): Promise<BrainInvalidateOutcome> {
+    const wanted = normalizeText(match)
+    const query = encodeURIComponent(match)
+    const response = await this.#get<ListMemoriesResponse>(
+      this.#bankPath(`/memories/list?q=${query}&limit=50`),
+    )
+    const rows = response.items ?? []
+    // Keep invalidated rows in the pool: an already-invalidated exact hit must
+    // report "already invalidated" instead of pretending it does not exist.
+    const valid = rows.filter(row => (row.text ?? '').trim() !== '')
+    const exact = valid.filter(row => normalizeText(row.text ?? '') === wanted)
+    const pool = exact.length > 0 ? exact : valid.filter(row => normalizeText(row.text ?? '').startsWith(wanted))
+    if (pool.length === 0) {
+      return {
+        status: 'not_found',
+        detail: `知识库里没有找到原文或唯一前缀为「${match}」的条目，未删除任何内容。先用 memory_recall 查现行表述，再拿召回原文重试。`,
+      }
+    }
+    if (pool.length > 1) {
+      const candidates: BrainInvalidateCandidate[] = pool.map(row => ({
+        ...(row.id === undefined ? {} : { id: row.id }),
+        text: normalizeText(row.text ?? ''),
+      }))
+      return {
+        status: 'ambiguous',
+        candidates,
+        detail: `「${match}」命中 ${candidates.length} 条，请指定 id 再试（operation=保持 invalidate，scope=brain，id=候选的 id）：\n${candidateLines(candidates)}`,
+      }
+    }
+    return this.#invalidateUnit(pool[0]!)
+  }
+}
+
+/** Collapse whitespace so text comparisons ignore line wrapping. */
+function normalizeText(text: string): string {
+  return text.trim().replace(/\s+/g, ' ')
+}
+
+/** Render candidate lines for an ambiguous outcome. */
+function candidateLines(candidates: readonly BrainInvalidateCandidate[]): string {
+  return candidates
+    .map((candidate, index) => `${index + 1}. [${candidate.id ?? '无 id'}] ${candidate.text}`)
+    .join('\n')
 }

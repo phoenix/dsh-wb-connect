@@ -47,12 +47,27 @@ type ToolOperation = (typeof OPERATION_VALUES)[number]
 
 /** One brain-memory hit, as this plugin reports it. */
 export interface BrainMemoryHit {
+  /** Server-side unit id; present so an ambiguous match can be retried by id. */
+  readonly id?: string
   readonly text: string
   readonly kind?: string
   readonly project?: string
   readonly machine?: string
   readonly observedAt?: string
 }
+
+/** One candidate a brain invalidate could not pin down to a single unit. */
+export interface BrainInvalidateCandidate {
+  readonly id?: string
+  readonly text: string
+}
+
+/** What a brain invalidate resolved to. */
+export type BrainInvalidateOutcome =
+  | { readonly status: 'invalidated'; readonly id?: string; readonly detail: string }
+  | { readonly status: 'ambiguous'; readonly candidates: readonly BrainInvalidateCandidate[]; readonly detail: string }
+  | { readonly status: 'not_found'; readonly detail: string }
+  | { readonly status: 'rejected'; readonly detail: string }
 
 /** The brain-memory port. Absent when Hindsight is not configured. */
 export interface BrainMemoryPort {
@@ -69,6 +84,19 @@ export interface BrainMemoryPort {
     machine?: string
     evidence?: string
   }): Promise<{ accepted: boolean; detail: string }>
+  /**
+   * Invalidate one knowledge-base entry.
+   *
+   * `id` wins when present (it is the only unambiguous address); `match` is the
+   * entry text or a unique prefix, mirroring hot memory's `locateEntry`.
+   * Ambiguity is reported, never guessed: the caller retries with a candidate
+   * `id` or a longer unique `match`.
+   */
+  invalidate(input: {
+    match?: string
+    id?: string
+    section?: string
+  }): Promise<BrainInvalidateOutcome>
 }
 
 /** The raw-history port, backed by DSH's own session query service. */
@@ -101,6 +129,8 @@ interface UpdateOutput {
   readonly path?: string
   readonly length?: number
   readonly limit?: number
+  /** Server-side unit id, when a brain invalidate pinned one entry. */
+  readonly id?: string
   readonly detail: string
 }
 
@@ -148,15 +178,18 @@ function toOperation(
  * @returns the reported value.
  */
 function reportWrite(result: MemoryWriteResult, scope: ToolScope): UpdateOutput {
+  const lines = [
+    ...(result.warning === undefined ? [] : [result.warning]),
+    `已写入 ${scope} 记忆（${result.length}/${result.limit} 字符）。新内容在下一个会话或恢复的 Agent 生效。`,
+    ...(result.nearLimit === undefined ? [] : [result.nearLimit]),
+  ]
   return {
     scope,
     status: 'written',
     path: result.path,
     length: result.length,
     limit: result.limit,
-    detail: result.warning === undefined
-      ? `已写入 ${scope} 记忆（${result.length}/${result.limit} 字符）。新内容在下一个会话或恢复的 Agent 生效。`
-      : `${result.warning}\n已写入 ${scope} 记忆（${result.length}/${result.limit} 字符）。`,
+    detail: lines.join('\n'),
   }
 }
 
@@ -173,10 +206,11 @@ export function memoryUpdateTool(deps: ToolDeps) {
       // Joined with '', so the indented scope list carries its own newlines;
       // without them the three lines collapse into one run-on sentence.
       'scope 决定写进哪个文件：\n',
-      '  user —— 跨项目稳定的偏好，以及只在本机成立的环境事实（条目里注明是哪台机器）；\n',
+      '  user —— 跨项目、跨机器都成立的稳定偏好与长期规则（换台机器、换个项目仍适用）；\n',
       '  project —— 当前项目的长期约定；\n',
-      '  brain —— 排障结论、决策理由、关键成果等值得长期沉淀的知识。\n',
+      '  brain —— 排障结论、决策理由、关键成果等值得长期沉淀的知识；本机相关的公共开发信息（路径、盘符、已装工具、环境差异）也进 brain 并带 machine 标签，按需召回、不占热记忆额度。\n',
       '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。\n',
+      'scope=brain 的 invalidate 按原文或唯一前缀定位知识库条目（id 优先、更精确）；多命中时返回候选原文与 id，选定一条用 id 重试，不要把刚写入的更正当成删除。\n',
       // The machine field's rule has to be stated here, not only in its own
       // parameter doc: the model decides scope and machine together, and a
       // parameter hint alone left it to discover the field. It also has to match
@@ -186,7 +220,7 @@ export function memoryUpdateTool(deps: ToolDeps) {
       // which machine they live on.
       'machine 字段只对 scope=brain 有意义（只有 brain 写进知识库做标签）：事实本身只对某台机器成立时才填；\n',
       '  通用结论、跨机器都成立的做法一律不填——盖了机器名会让人以为它只适用那台机器。\n',
-      '  写进 user 或 project 是本地文件，文件本身就在某台机器上，不要为了标机器而改 scope。\n',
+      '  本机事实不要因为“文件就在本机”而写进 user：user 每会话都会注入，额度只留给跨场景都值钱的偏好。\n',
       // Mechanics only. The budget is a failure mode the caller hits mid-write,
       // and the composition rules are injected as 【日志和记忆提炼规则】.
       'user 上限 2200、project 上限 4000 字符（按字符不按字节）；超限整批写入被拒，不会部分写入。',
@@ -198,6 +232,7 @@ export function memoryUpdateTool(deps: ToolDeps) {
       section: { type: 'string', required: true, description: '章节名，例如 用户偏好、项目约定、排障结论' },
       text: { type: 'string', description: '要写入或替换成的内容' },
       match: { type: 'string', description: 'patch/invalidate 时用于定位已有条目的原文或唯一前缀' },
+      id: { type: 'string', description: '仅 scope=brain 的 invalidate：上次多命中返回的条目 id，指定要作废的那一条；优先于 match' },
       kind: { type: 'string', description: '知识类型，例如 decision、lesson、outcome' },
       evidence: { type: 'string', description: '简要依据' },
       machine: {
@@ -215,6 +250,7 @@ export function memoryUpdateTool(deps: ToolDeps) {
           path: { type: 'string' },
           length: { type: 'number' },
           limit: { type: 'number' },
+          id: { type: 'string' },
           detail: { type: 'string' },
         },
       },
@@ -232,10 +268,32 @@ export function memoryUpdateTool(deps: ToolDeps) {
           } satisfies UpdateOutput
         }
         if (operation === 'invalidate') {
+          const match = (args.match ?? '').trim()
+          const id = (args.id ?? '').trim()
+          if (match === '' && id === '') {
+            return {
+              scope,
+              status: 'rejected',
+              detail: 'brain invalidate 需要 match（已有条目原文或唯一前缀）或 id（上次多命中返回的条目 id）。',
+            } satisfies UpdateOutput
+          }
+          const outcome = await deps.brain.invalidate({
+            ...(id === '' ? {} : { id }),
+            ...(match === '' ? {} : { match }),
+            ...(args.section === undefined ? {} : { section: args.section }),
+          })
+          if (outcome.status === 'invalidated') {
+            return {
+              scope,
+              status: 'written',
+              ...(outcome.id === undefined ? {} : { id: outcome.id }),
+              detail: outcome.detail,
+            } satisfies UpdateOutput
+          }
           return {
             scope,
             status: 'rejected',
-            detail: '知识库不支持按原文直接忘记；请在 Hindsight 侧管理该条目。',
+            detail: outcome.detail,
           } satisfies UpdateOutput
         }
         const outcome = await deps.brain.retain({
@@ -291,6 +349,7 @@ export function memoryRecallTool(deps: ToolDeps) {
               type: 'object',
               additionalProperties: false,
               properties: {
+                id: { type: 'string' },
                 text: { type: 'string' },
                 kind: { type: 'string' },
                 project: { type: 'string' },
@@ -321,12 +380,14 @@ export function memoryRecallTool(deps: ToolDeps) {
       }
       const lines = hits.map((hit, index) => {
         const tags = [hit.kind, hit.project, hit.machine, hit.observedAt].filter(part => part !== undefined)
-        return `${index + 1}. ${hit.text}${tags.length === 0 ? '' : `（${tags.join(' / ')}）`}`
+        const id = hit.id === undefined ? '' : ` [${hit.id}]`
+        return `${index + 1}. ${hit.text}${id}${tags.length === 0 ? '' : `（${tags.join(' / ')}）`}`
       })
       return {
         available: true,
         detail: `召回 ${hits.length} 条：\n${lines.join('\n')}`,
         hits: hits.map(hit => ({
+          ...(hit.id === undefined ? {} : { id: hit.id }),
           text: hit.text,
           ...(hit.kind === undefined ? {} : { kind: hit.kind }),
           ...(hit.project === undefined ? {} : { project: hit.project }),

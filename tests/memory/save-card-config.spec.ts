@@ -23,7 +23,6 @@ function running(overrides: Partial<Config> = {}): Config {
     hotMemoryEnabled: true,
     coldMemoryEnabled: false,
     autoExtractionEnabled: false,
-    autoRecallEnabled: true,
     userCharLimit: 2200,
     projectCharLimit: 4000,
     ...overrides,
