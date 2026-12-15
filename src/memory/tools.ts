@@ -69,6 +69,13 @@ export type BrainInvalidateOutcome =
   | { readonly status: 'not_found'; readonly detail: string }
   | { readonly status: 'rejected'; readonly detail: string }
 
+/** What a brain patch resolved to. */
+export type BrainPatchOutcome =
+  | { readonly status: 'patched'; readonly id?: string; readonly detail: string }
+  | { readonly status: 'ambiguous'; readonly candidates: readonly BrainInvalidateCandidate[]; readonly detail: string }
+  | { readonly status: 'not_found'; readonly detail: string }
+  | { readonly status: 'rejected'; readonly detail: string }
+
 /** The brain-memory port. Absent when Hindsight is not configured. */
 export interface BrainMemoryPort {
   recall(input: {
@@ -97,6 +104,19 @@ export interface BrainMemoryPort {
     id?: string
     section?: string
   }): Promise<BrainInvalidateOutcome>
+  /**
+   * Rewrite one knowledge-base entry's text in place.
+   *
+   * Same addressing as {@link invalidate}: `id` wins over `match`; `match` is
+   * the entry text or a unique prefix; ambiguity is reported with candidate
+   * ids, never guessed. Without this, a brain `patch` could only fall through
+   * to `retain` and append a second, contradictory fact.
+   */
+  patch(input: {
+    match?: string
+    id?: string
+    text: string
+  }): Promise<BrainPatchOutcome>
 }
 
 /** The raw-history port, backed by DSH's own session query service. */
@@ -210,7 +230,7 @@ export function memoryUpdateTool(deps: ToolDeps) {
       '  project —— 当前项目的长期约定；\n',
       '  brain —— 排障结论、决策理由、关键成果等值得长期沉淀的知识；本机相关的公共开发信息（路径、盘符、已装工具、环境差异）也进 brain 并带 machine 标签，按需召回、不占热记忆额度。\n',
       '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。\n',
-      'scope=brain 的 invalidate 按原文或唯一前缀定位知识库条目（id 优先、更精确）；多命中时返回候选原文与 id，选定一条用 id 重试，不要把刚写入的更正当成删除。\n',
+      'scope=brain 的 patch/invalidate 都按原文或唯一前缀定位知识库条目（id 优先、更精确）；多命中时返回候选原文与 id，选定一条用 id 重试，不要把刚写入的更正当成删除。\n',
       // The machine field's rule has to be stated here, not only in its own
       // parameter doc: the model decides scope and machine together, and a
       // parameter hint alone left it to discover the field. It also has to match
@@ -229,10 +249,10 @@ export function memoryUpdateTool(deps: ToolDeps) {
     parameters: {
       operation: { type: 'string', enum: OPERATION_VALUES, required: true, description: 'add 新增、patch 纠正、invalidate 忘记' },
       scope: { type: 'string', enum: SCOPE_VALUES, required: true, description: '记忆归属的作用域' },
-      section: { type: 'string', required: true, description: '章节名，例如 用户偏好、项目约定、排障结论' },
+      section: { type: 'string', description: '章节名，例如 用户偏好、项目约定、排障结论；仅 scope=user/project 需要，scope=brain 不传' },
       text: { type: 'string', description: '要写入或替换成的内容' },
       match: { type: 'string', description: 'patch/invalidate 时用于定位已有条目的原文或唯一前缀' },
-      id: { type: 'string', description: '仅 scope=brain 的 invalidate：上次多命中返回的条目 id，指定要作废的那一条；优先于 match' },
+      id: { type: 'string', description: '仅 scope=brain 的 patch/invalidate：上次多命中返回的条目 id，指定那一条；优先于 match' },
       kind: { type: 'string', description: '知识类型，例如 decision、lesson、outcome' },
       evidence: { type: 'string', description: '简要依据' },
       machine: {
@@ -296,6 +316,43 @@ export function memoryUpdateTool(deps: ToolDeps) {
             detail: outcome.detail,
           } satisfies UpdateOutput
         }
+        if (operation === 'patch') {
+          const text = (args.text ?? '').trim()
+          const match = (args.match ?? '').trim()
+          const id = (args.id ?? '').trim()
+          if (text === '') {
+            return {
+              scope,
+              status: 'rejected',
+              detail: 'brain patch 需要 text（改写后的内容）。',
+            } satisfies UpdateOutput
+          }
+          if (match === '' && id === '') {
+            return {
+              scope,
+              status: 'rejected',
+              detail: 'brain patch 需要 match（已有条目原文或唯一前缀）或 id（上次多命中返回的条目 id）。',
+            } satisfies UpdateOutput
+          }
+          const outcome = await deps.brain.patch({
+            ...(id === '' ? {} : { id }),
+            ...(match === '' ? {} : { match }),
+            text,
+          })
+          if (outcome.status === 'patched') {
+            return {
+              scope,
+              status: 'written',
+              ...(outcome.id === undefined ? {} : { id: outcome.id }),
+              detail: outcome.detail,
+            } satisfies UpdateOutput
+          }
+          return {
+            scope,
+            status: 'rejected',
+            detail: outcome.detail,
+          } satisfies UpdateOutput
+        }
         const outcome = await deps.brain.retain({
           text: args.text ?? '',
           scope,
@@ -312,7 +369,9 @@ export function memoryUpdateTool(deps: ToolDeps) {
 
       const hotScope = hotScopeOf(scope)
       if (hotScope === undefined) throw new Error(`unsupported scope: ${String(scope)}`)
-      const op = toOperation(operation, args.section, args.text, args.match)
+      const section = (args.section ?? '').trim()
+      if (section === '') throw new Error('scope=user/project 的 memory_update 需要 section（章节名）')
+      const op = toOperation(operation, section, args.text, args.match)
       const result = await deps.store.update(hotScope, op)
       return reportWrite(result, scope)
     },

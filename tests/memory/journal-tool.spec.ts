@@ -220,12 +220,15 @@ describe('memory_journal without a project', () => {
 describe('memory_update scope=brain invalidate', () => {
   function brainStub(outcome: BrainInvalidateOutcome) {
     const invalidate = vi.fn(async () => outcome)
+    const patch = vi.fn(async () => ({ status: 'patched' as const, detail: '已改写' }))
+    const retain = vi.fn(async () => ({ accepted: true, detail: 'queued' }))
     const brain: BrainMemoryPort = {
       recall: vi.fn(async () => []),
-      retain: vi.fn(async () => ({ accepted: true, detail: 'queued' })),
+      retain,
+      patch,
       invalidate,
     }
-    return { brain, invalidate }
+    return { brain, invalidate, patch, retain }
   }
 
   function updateTool(brain: BrainMemoryPort) {
@@ -278,6 +281,57 @@ describe('memory_update scope=brain invalidate', () => {
     expect(update.description).toContain('scope=brain')
     expect(update.description).toContain('id 优先')
     expect(update.description).toContain('多命中')
+  })
+
+  it('does not require section for a brain call (it has no meaning there)', async () => {
+    const { brain, patch } = brainStub({ status: 'invalidated', detail: 'x' })
+    const update = updateTool(brain)
+    const value = await update.execute(
+      { operation: 'patch', scope: 'brain', match: '甲', text: '乙' } as never, {} as never,
+    ) as Record<string, unknown>
+    expect(value.status).toBe('written')
+    expect(patch).toHaveBeenCalledWith(expect.objectContaining({ match: '甲', text: '乙' }))
+    // The schema must not list section as required: a brain call without it
+    // must not be stopped by the argument validator.
+    const required = (update.parameters as { required?: string[] }).required ?? []
+    expect(required).not.toContain('section')
+  })
+
+  it('rejects a hot write with no section instead of guessing one', async () => {
+    const root = scratch()
+    const update = memoryUpdateTool({
+      store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
+      logger: { warn: vi.fn(), info: vi.fn() },
+      projectRoot: root,
+    })
+    await expect(update.execute(
+      { operation: 'add', scope: 'project', text: '只改必要逻辑' } as never, {} as never,
+    )).rejects.toThrow(/section/)
+  })
+
+  it('routes brain patch through the brain patch port, not retain', async () => {
+    const { brain, patch, retain } = brainStub({ status: 'invalidated', detail: 'x' })
+    const update = updateTool(brain)
+    const value = await update.execute(
+      { operation: 'patch', scope: 'brain', match: '甲', text: '乙' } as never, {} as never,
+    ) as Record<string, unknown>
+    expect(value.status).toBe('written')
+    expect(patch).toHaveBeenCalledWith({ match: '甲', text: '乙' })
+    expect(retain).not.toHaveBeenCalled()
+  })
+
+  it('rejects a brain patch without text or without a match position', async () => {
+    const { brain, patch } = brainStub({ status: 'invalidated', detail: 'x' })
+    const update = updateTool(brain)
+    const noText = await update.execute(
+      { operation: 'patch', scope: 'brain', match: '甲' } as never, {} as never,
+    ) as Record<string, unknown>
+    expect(noText.status).toBe('rejected')
+    const noMatch = await update.execute(
+      { operation: 'patch', scope: 'brain', text: '乙' } as never, {} as never,
+    ) as Record<string, unknown>
+    expect(noMatch.status).toBe('rejected')
+    expect(patch).not.toHaveBeenCalled()
   })
 })
 

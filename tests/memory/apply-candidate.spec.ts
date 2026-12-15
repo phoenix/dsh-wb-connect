@@ -32,12 +32,18 @@ function evidence(machine: string): TurnEvidence {
 
 function brainStub() {
   const calls: Array<{ text: string; scope: string; kind: string; machine?: string }> = []
+  const patches: Array<{ match?: string; id?: string; text: string }> = []
   return {
     calls,
+    patches,
     brain: {
       retain: vi.fn(async (input: { text: string; scope: string; kind: string; machine?: string }) => {
         calls.push(input)
         return { accepted: true, detail: 'queued' }
+      }),
+      patch: vi.fn(async (input: { match?: string; id?: string; text: string }) => {
+        patches.push(input)
+        return { status: 'patched' as const, detail: '已改写' }
       }),
       recall: vi.fn(async () => []),
       invalidate: vi.fn(async () => ({ status: 'invalidated' as const, detail: 'stub' })),
@@ -74,5 +80,38 @@ describe('applyCandidate machine tagging', () => {
     }
     await applyCandidate(store, brain, candidate, evidence('公司机'))
     expect(calls[0]?.machine).toBe('公司机')
+  })
+})
+
+describe('applyCandidate brain correction', () => {
+  it('rewrites the superseded brain entry through patch instead of retaining a second fact', async () => {
+    const store = new HotStore({ projectRoot: scratch(), userRoot: scratch() })
+    const { calls, patches, brain } = brainStub()
+    const candidate: MemoryCandidate = {
+      scope: 'brain',
+      section: '评测结论',
+      text: 'qwen38-27b-w8a8 的 22 是 910C 实测结果，与 4×910B2 的 32 不可比',
+      confidence: 0.9,
+      supersedes: '同网关 qwen38-27b-w8a8 的既有结果为 22（最大可持续并发）。',
+    }
+    await applyCandidate(store, brain, candidate, evidence('公司机'))
+    expect(patches).toHaveLength(1)
+    expect(patches[0]?.match).toBe(candidate.supersedes)
+    expect(patches[0]?.text).toBe(candidate.text)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('still retains a brain candidate with no supersedes', async () => {
+    const store = new HotStore({ projectRoot: scratch(), userRoot: scratch() })
+    const { calls, patches, brain } = brainStub()
+    const candidate: MemoryCandidate = {
+      scope: 'brain',
+      section: '评测结论',
+      text: '新事实',
+      confidence: 0.9,
+    }
+    await applyCandidate(store, brain, candidate, evidence('公司机'))
+    expect(calls).toHaveLength(1)
+    expect(patches).toHaveLength(0)
   })
 })

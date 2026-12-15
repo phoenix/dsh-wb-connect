@@ -238,6 +238,99 @@ describe('invalidate', () => {
   })
 })
 
+describe('patch', () => {
+  function patchRecorder(rows: Array<Record<string, unknown>>) {
+    const calls: Array<{ url: string; method: string; body: unknown }> = []
+    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body))
+      calls.push({ url, method, body })
+      if (method === 'GET' && url.includes('/memories/list')) {
+        return new Response(JSON.stringify({ items: rows, total: rows.length }), { status: 200 })
+      }
+      if (method === 'GET') {
+        const id = decodeURIComponent(url.split('/memories/')[1] ?? '')
+        const row = rows.find(candidate => candidate.id === id)
+        if (row === undefined) return new Response('nope', { status: 404 })
+        return new Response(JSON.stringify(row), { status: 200 })
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 })
+    }) as unknown as typeof fetch
+    return { calls, fetch: fake }
+  }
+
+  it('rewrites the matched world fact with a text PATCH, not a new retain', async () => {
+    const rows = [{ id: 'world-1', type: 'world', state: 'valid', source_memory_ids: [], text: '旧的表述' }]
+    const { calls, fetch } = patchRecorder(rows)
+    const brain = new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch })
+    const outcome = await brain.patch({ match: '旧的表述', text: '新的表述' })
+    expect(outcome.status).toBe('patched')
+    if (outcome.status === 'patched') expect(outcome.id).toBe('world-1')
+    const patches = calls.filter(call => call.method === 'PATCH')
+    expect(patches).toHaveLength(1)
+    expect(patches[0]?.url).toContain('/memories/world-1')
+    expect(patches[0]?.body).toEqual({ text: '新的表述' })
+    expect(calls.some(call => call.method === 'POST')).toBe(false)
+  })
+
+  it('resolves an observation through its single source fact', async () => {
+    const rows = [
+      { id: 'obs-1', type: 'observation', state: 'valid', source_memory_ids: ['world-1'], text: '派生观察' },
+      { id: 'world-1', type: 'world', state: 'valid', source_memory_ids: [], text: '源头事实' },
+    ]
+    const { calls, fetch } = patchRecorder(rows)
+    const brain = new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch })
+    const outcome = await brain.patch({ match: '派生观察', text: '改后的源头事实' })
+    expect(outcome.status).toBe('patched')
+    if (outcome.status === 'patched') expect(outcome.id).toBe('world-1')
+    expect(calls.filter(call => call.method === 'PATCH')[0]?.url).toContain('/memories/world-1')
+  })
+
+  it('reports an ambiguous match with candidate ids and patches nothing', async () => {
+    const rows = [
+      { id: 'a-1', fact_type: 'world', state: 'valid', source_memory_ids: [], text: '甲条目：规则一' },
+      { id: 'a-2', fact_type: 'world', state: 'valid', source_memory_ids: [], text: '甲条目：规则二' },
+    ]
+    const { calls, fetch } = patchRecorder(rows)
+    const brain = new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch })
+    const outcome = await brain.patch({ match: '甲条目', text: '新文本' })
+    expect(outcome.status).toBe('ambiguous')
+    if (outcome.status === 'ambiguous') {
+      expect(outcome.candidates.map(candidate => candidate.id)).toEqual(['a-1', 'a-2'])
+      expect(outcome.detail).toContain('id')
+    }
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('reports not-found without changing anything', async () => {
+    const { calls, fetch } = patchRecorder([])
+    const brain = new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch })
+    const outcome = await brain.patch({ match: '不存在的条目', text: '新文本' })
+    expect(outcome.status).toBe('not_found')
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('refuses to rewrite an invalidated entry', async () => {
+    const rows = [{ id: 'x-1', fact_type: 'world', state: 'invalidated', source_memory_ids: [], text: '已作废条目' }]
+    const { calls, fetch } = patchRecorder(rows)
+    const brain = new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch })
+    const outcome = await brain.patch({ match: '已作废条目', text: '新文本' })
+    expect(outcome.status).toBe('rejected')
+    expect(calls.some(call => call.method === 'PATCH')).toBe(false)
+  })
+
+  it('reports a rejected outcome when the service fails', async () => {
+    const fake = (async () => new Response('boom', { status: 503 })) as unknown as typeof fetch
+    const brain = new HindsightAdapter({ baseUrl: 'http://x', bankId: 'coding', fetch: fake })
+    const outcome = await brain.patch({ match: '任意', text: '新文本' })
+    expect(outcome.status).toBe('rejected')
+  })
+})
+
 describe('adapter requests', () => {
   it('sends the fixed budget and token cap on recall', async () => {
     const { calls, fetch } = recorder()

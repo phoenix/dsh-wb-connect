@@ -547,6 +547,22 @@ type BrainInvalidateOutcome = {
   readonly status: 'rejected';
   readonly detail: string;
 };
+/** What a brain patch resolved to. */
+type BrainPatchOutcome = {
+  readonly status: 'patched';
+  readonly id?: string;
+  readonly detail: string;
+} | {
+  readonly status: 'ambiguous';
+  readonly candidates: readonly BrainInvalidateCandidate[];
+  readonly detail: string;
+} | {
+  readonly status: 'not_found';
+  readonly detail: string;
+} | {
+  readonly status: 'rejected';
+  readonly detail: string;
+};
 /** The brain-memory port. Absent when Hindsight is not configured. */
 interface BrainMemoryPort {
   recall(input: {
@@ -578,6 +594,19 @@ interface BrainMemoryPort {
     id?: string;
     section?: string;
   }): Promise<BrainInvalidateOutcome>;
+  /**
+   * Rewrite one knowledge-base entry's text in place.
+   *
+   * Same addressing as {@link invalidate}: `id` wins over `match`; `match` is
+   * the entry text or a unique prefix; ambiguity is reported with candidate
+   * ids, never guessed. Without this, a brain `patch` could only fall through
+   * to `retain` and append a second, contradictory fact.
+   */
+  patch(input: {
+    match?: string;
+    id?: string;
+    text: string;
+  }): Promise<BrainPatchOutcome>;
 }
 /** The raw-history port, backed by DSH's own session query service. */
 interface HistoryPort {
@@ -1558,6 +1587,23 @@ declare class HindsightAdapter implements BrainMemoryPort {
     id?: string;
     section?: string;
   }): Promise<BrainInvalidateOutcome>;
+  /**
+   * Rewrite one entry's text in the bank.
+   *
+   * Same addressing as {@link invalidate}: an exact text hit wins, a unique
+   * prefix is accepted, an `id` skips the search. Observations are derived and
+   * cannot be curated directly, so an observation is resolved through its
+   * source facts. The PATCH body is `{ text }` — Hindsight's
+   * UpdateMemoryRequest re-embeds the memory and drops its derived
+   * observations.
+   * @param input - `id` wins over `match`; `text` is the replacement.
+   * @returns the outcome; HTTP failures are reported as `rejected`.
+   */
+  patch(input: {
+    match?: string;
+    id?: string;
+    text: string;
+  }): Promise<BrainPatchOutcome>;
 }
 //#endregion
 //#region src/memory/session-history.d.ts

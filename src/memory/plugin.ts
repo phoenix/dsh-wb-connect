@@ -571,6 +571,13 @@ export async function applyCandidate(
 ): Promise<void> {
   if (candidate.scope === 'brain') {
     if (brain === undefined) throw new Error('brain memory is not configured')
+    if (candidate.supersedes !== undefined && candidate.supersedes.trim() !== '') {
+      // A correction has to rewrite the existing entry, not append a second
+      // contradictory fact: `retain` cannot address an entry, only `patch` can.
+      const patched = await brain.patch({ match: candidate.supersedes, text: candidate.text })
+      if (patched.status !== 'patched') throw new Error(patched.detail)
+      return
+    }
     const outcome = await brain.retain({
       text: candidate.text,
       scope: 'brain',

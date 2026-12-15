@@ -17,7 +17,7 @@
  * @module memory/hindsight-adapter
  */
 
-import type { BrainInvalidateCandidate, BrainInvalidateOutcome, BrainMemoryHit, BrainMemoryPort } from './tools.ts'
+import type { BrainInvalidateCandidate, BrainInvalidateOutcome, BrainMemoryHit, BrainMemoryPort, BrainPatchOutcome } from './tools.ts'
 
 /** Budget levels the service accepts. */
 type RecallBudget = 'low' | 'mid' | 'high'
@@ -474,8 +474,8 @@ export class HindsightAdapter implements BrainMemoryPort {
     }
   }
 
-  /** Locate a unit by text and invalidate it when the match is unique. */
-  async #invalidateByMatch(match: string): Promise<BrainInvalidateOutcome> {
+  /** Locate the rows whose text equals or starts with the match, in preference order. */
+  async #candidateRows(match: string): Promise<readonly MemoryUnitRow[]> {
     const wanted = normalizeText(match)
     const query = encodeURIComponent(match)
     const response = await this.#get<ListMemoriesResponse>(
@@ -486,7 +486,108 @@ export class HindsightAdapter implements BrainMemoryPort {
     // report "already invalidated" instead of pretending it does not exist.
     const valid = rows.filter(row => (row.text ?? '').trim() !== '')
     const exact = valid.filter(row => normalizeText(row.text ?? '') === wanted)
-    const pool = exact.length > 0 ? exact : valid.filter(row => normalizeText(row.text ?? '').startsWith(wanted))
+    return exact.length > 0 ? exact : valid.filter(row => normalizeText(row.text ?? '').startsWith(wanted))
+  }
+
+  /**
+   * Rewrite one entry's text in the bank.
+   *
+   * Same addressing as {@link invalidate}: an exact text hit wins, a unique
+   * prefix is accepted, an `id` skips the search. Observations are derived and
+   * cannot be curated directly, so an observation is resolved through its
+   * source facts. The PATCH body is `{ text }` — Hindsight's
+   * UpdateMemoryRequest re-embeds the memory and drops its derived
+   * observations.
+   * @param input - `id` wins over `match`; `text` is the replacement.
+   * @returns the outcome; HTTP failures are reported as `rejected`.
+   */
+  async patch(input: { match?: string; id?: string; text: string }): Promise<BrainPatchOutcome> {
+    const text = (input.text ?? '').trim()
+    if (text === '') return { status: 'rejected', detail: 'brain patch 需要 text。' }
+    const id = (input.id ?? '').trim()
+    const match = (input.match ?? '').trim()
+    try {
+      if (id !== '') {
+        const unit = await this.#get<MemoryUnitRow>(this.#bankPath(`/memories/${encodeURIComponent(id)}`))
+        return await this.#patchUnit(unit, text)
+      }
+      if (match === '') return { status: 'rejected', detail: 'brain patch 需要 match 或 id。' }
+      return await this.#patchByMatch(match, text)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { status: 'rejected', detail: `知识库改写请求失败：${message}` }
+    }
+  }
+
+  /** Rewrite a resolved unit's text; observations defer to their source facts. */
+  async #patchUnit(unit: MemoryUnitRow, text: string): Promise<BrainPatchOutcome> {
+    const id = unit.id ?? ''
+    const current = normalizeText(unit.text ?? '')
+    const type = unit.type ?? unit.fact_type ?? ''
+    if (unit.state === 'invalidated') {
+      return { status: 'rejected', detail: `该条目已作废，不能改写：${current}` }
+    }
+    if (type === 'observation') {
+      const sources = unit.source_memory_ids ?? []
+      if (sources.length === 0) {
+        return {
+          status: 'rejected',
+          detail: `命中的是派生观察（observation），无法直接改写，且它没有可追溯的源头事实：${current}`,
+        }
+      }
+      if (sources.length > 1) {
+        const candidates: BrainInvalidateCandidate[] = []
+        for (const sourceId of sources) {
+          const source = await this.#get<MemoryUnitRow>(
+            this.#bankPath(`/memories/${encodeURIComponent(sourceId)}`),
+          )
+          candidates.push({ id: source.id ?? sourceId, text: normalizeText(source.text ?? '') })
+        }
+        return {
+          status: 'ambiguous',
+          candidates,
+          detail: `命中的是派生观察，源头有 ${candidates.length} 条事实，请指定 id 改写其中一条：\n${candidateLines(candidates)}`,
+        }
+      }
+      const source = await this.#get<MemoryUnitRow>(
+        this.#bankPath(`/memories/${encodeURIComponent(sources[0]!)}`),
+      )
+      return this.#patchUnit(source, text)
+    }
+    await this.#patch(this.#bankPath(`/memories/${encodeURIComponent(id)}`), { text })
+    return {
+      status: 'patched',
+      id,
+      detail: `已在知识库中改写该条目：${text}`,
+    }
+  }
+
+  /** Locate a unit by text and rewrite it when the match is unique. */
+  async #patchByMatch(match: string, text: string): Promise<BrainPatchOutcome> {
+    const pool = await this.#candidateRows(match)
+    if (pool.length === 0) {
+      return {
+        status: 'not_found',
+        detail: `知识库里没有找到原文或唯一前缀为「${match}」的条目，未改写任何内容。先用 memory_recall 查现行表述，再拿召回原文重试。`,
+      }
+    }
+    if (pool.length > 1) {
+      const candidates: BrainInvalidateCandidate[] = pool.map(row => ({
+        ...(row.id === undefined ? {} : { id: row.id }),
+        text: normalizeText(row.text ?? ''),
+      }))
+      return {
+        status: 'ambiguous',
+        candidates,
+        detail: `「${match}」命中 ${candidates.length} 条，请指定 id 再试（operation=保持 patch，scope=brain，id=候选的 id）：\n${candidateLines(candidates)}`,
+      }
+    }
+    return this.#patchUnit(pool[0]!, text)
+  }
+
+  /** Locate a unit by text and invalidate it when the match is unique. */
+  async #invalidateByMatch(match: string): Promise<BrainInvalidateOutcome> {
+    const pool = await this.#candidateRows(match)
     if (pool.length === 0) {
       return {
         status: 'not_found',
