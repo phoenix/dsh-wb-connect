@@ -309,6 +309,37 @@ describe('memory_update scope=brain invalidate', () => {
     )).rejects.toThrow(/section/)
   })
 
+  it('names the existing sections when section is missing, so the retry needs no guess', async () => {
+    const root = scratch()
+    const store = new HotStore({ projectRoot: root, userRoot: join(root, 'home') })
+    await store.update('project', { operation: 'add', section: '项目约定', text: '只改必要逻辑' })
+    const update = memoryUpdateTool({
+      store,
+      logger: { warn: vi.fn(), info: vi.fn() },
+      projectRoot: root,
+    })
+    await expect(update.execute(
+      { operation: 'add', scope: 'project', text: '新约定' } as never, {} as never,
+    )).rejects.toThrow(/现有章节：项目约定/)
+  })
+
+  it('says in the description when section is required and when it is not', async () => {
+    const root = scratch()
+    const update = memoryUpdateTool({
+      store: new HotStore({ projectRoot: root, userRoot: join(root, 'home') }),
+      logger: { warn: vi.fn(), info: vi.fn() },
+      projectRoot: root,
+    })
+    // The model reads the schema before it composes the call; a rule that only
+    // surfaces as a validation error costs a round trip every time.
+    expect(update.description).toContain('section')
+    expect(update.description).toContain('scope=user/project 时必填')
+    expect(update.description).toContain('scope=brain 没有章节概念')
+    const sectionSchema = (update.parameters as { properties: Record<string, { description?: string }> })
+      .properties.section
+    expect(String(sectionSchema?.description)).toContain('scope=user/project 必填')
+  })
+
   it('routes brain patch through the brain patch port, not retain', async () => {
     const { brain, patch, retain } = brainStub({ status: 'invalidated', detail: 'x' })
     const update = updateTool(brain)

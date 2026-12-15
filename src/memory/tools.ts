@@ -229,6 +229,7 @@ export function memoryUpdateTool(deps: ToolDeps) {
       '  user —— 跨项目、跨机器都成立的稳定偏好与长期规则（换台机器、换个项目仍适用）；\n',
       '  project —— 当前项目的长期约定；\n',
       '  brain —— 排障结论、决策理由、关键成果等值得长期沉淀的知识；本机相关的公共开发信息（路径、盘符、已装工具、环境差异）也进 brain 并带 machine 标签，按需召回、不占热记忆额度。\n',
+      'section 只在 scope=user/project 时必填：本地热记忆的章节名（如 用户偏好、项目约定、排障结论；新建一个即可）；patch/invalidate 用条目所在章节的标题。scope=brain 没有章节概念，不要传。\n',
       '纠正或忘记必须用 patch/invalidate 并给出 match，指向已有条目，不要追加一条相反的说法。\n',
       'scope=brain 的 patch/invalidate 都按原文或唯一前缀定位知识库条目（id 优先、更精确）；多命中时返回候选原文与 id，选定一条用 id 重试，不要把刚写入的更正当成删除。\n',
       // The machine field's rule has to be stated here, not only in its own
@@ -249,7 +250,7 @@ export function memoryUpdateTool(deps: ToolDeps) {
     parameters: {
       operation: { type: 'string', enum: OPERATION_VALUES, required: true, description: 'add 新增、patch 纠正、invalidate 忘记' },
       scope: { type: 'string', enum: SCOPE_VALUES, required: true, description: '记忆归属的作用域' },
-      section: { type: 'string', description: '章节名，例如 用户偏好、项目约定、排障结论；仅 scope=user/project 需要，scope=brain 不传' },
+      section: { type: 'string', description: '章节名，例如 用户偏好、项目约定、排障结论。scope=user/project 必填；scope=brain 没有章节，不要传' },
       text: { type: 'string', description: '要写入或替换成的内容' },
       match: { type: 'string', description: 'patch/invalidate 时用于定位已有条目的原文或唯一前缀' },
       id: { type: 'string', description: '仅 scope=brain 的 patch/invalidate：上次多命中返回的条目 id，指定那一条；优先于 match' },
@@ -370,7 +371,15 @@ export function memoryUpdateTool(deps: ToolDeps) {
       const hotScope = hotScopeOf(scope)
       if (hotScope === undefined) throw new Error(`unsupported scope: ${String(scope)}`)
       const section = (args.section ?? '').trim()
-      if (section === '') throw new Error('scope=user/project 的 memory_update 需要 section（章节名）')
+      if (section === '') {
+        // Recover in one round trip: name the sections that already exist, so
+        // the model does not have to guess or retry blind.
+        const existing = deps.store.readSync(hotScope).document.sections.map(s => s.title)
+        throw new Error(
+          `scope=${scope} 的 memory_update 需要 section（章节名）。`
+          + (existing.length === 0 ? '当前还没有章节，可直接起一个新章节名。' : `现有章节：${existing.join('、')}；也可以起一个新章节名。`),
+        )
+      }
       const op = toOperation(operation, section, args.text, args.match)
       const result = await deps.store.update(hotScope, op)
       return reportWrite(result, scope)

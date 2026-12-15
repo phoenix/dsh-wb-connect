@@ -299,6 +299,7 @@ const WRITE_CHECK_TEXT = [
   '- 用户立了规矩或交代了项目约定 → memory_update（scope=project）',
   '- 用户表达了跨项目、跨机器都成立的稳定偏好或长期规则 → memory_update（scope=user）',
   '- 本机相关的公共开发信息（路径、盘符、已装工具、环境差异）、可复用的排障结论、外部服务约束、决策理由 → memory_update（scope=brain，带 machine 标签）',
+  '  scope=user/project 的 memory_update 必填 section（章节名，如 用户偏好、项目约定、排障结论，新章节直接起名）；scope=brain 没有章节，不要传 section。',
   '- 完成了一段实质工作 → memory_journal（action=write）。实质工作包括：新建或改造功能、修 bug、',
   '  重构、出文档或报告、选定了技术方案、用户交代了约定。没有实质工作就不要写。',
   '- 执行脚本或命令时踩了自己能避免的坑 → memory_journal 记一条：下次怎么绕开。',

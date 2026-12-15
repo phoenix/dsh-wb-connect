@@ -156,6 +156,16 @@ describe('hot memory prompt section', () => {
     }
   })
 
+  it('tells the model that section is required for user/project and not for brain', () => {
+    // The write checklist rides every step, so the rule that breaks a call is
+    // stated before the call is composed — not only in the parameter schema.
+    const root = scratch()
+    const h = harness(join(root, 'repo'), join(root, 'home'))
+    const text = memorySectionText(h.deps.store)
+    expect(text).toContain('scope=user/project 的 memory_update 必填 section')
+    expect(text).toContain('scope=brain 没有章节，不要传 section')
+  })
+
   it('tells the model to search cold memory on a history question', () => {
     // The trigger rule has to live here rather than in a workspace prompt:
     // memory is meant to be one closed loop inside this plugin, and a rule the
