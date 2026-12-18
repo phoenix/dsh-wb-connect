@@ -37,6 +37,10 @@
       "types": "./lib/memory/index.d.ts",
       "default": "./lib/memory/index.js"
     },
+    "./step-budget": {
+      "types": "./lib/step-budget/index.d.ts",
+      "default": "./lib/step-budget/index.js"
+    },
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"

@@ -11,3 +11,9 @@
 - insert:
     - id: memory-orchestrator
       name: dsh-workbuddy-connect/memory
+
+# Step budget: a hard per-turn step ceiling with graduated warnings. Own row
+# for the same reason: a budget defect must not cost the user their models.
+- insert:
+    - id: step-budget
+      name: dsh-workbuddy-connect/step-budget

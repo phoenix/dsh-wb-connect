@@ -31,6 +31,7 @@ export default [
       index: 'src/index.ts',
       bin: 'src/bin.ts',
       'memory/index': 'src/memory/index.ts',
+      'step-budget/index': 'src/step-budget/index.ts',
     },
     outDir: 'lib',
     format: ['esm'],
