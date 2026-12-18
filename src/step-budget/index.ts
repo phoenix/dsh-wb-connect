@@ -29,6 +29,7 @@
  * @module step-budget
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
@@ -119,6 +120,7 @@ export interface StepBudgetState {
 
 /** A notice message this row hands to `agent/pre-step`. */
 export interface StepBudgetNotice {
+  readonly id: string
   readonly role: 'user'
   readonly content: readonly { readonly type: 'text'; readonly text: string }[]
   readonly source: {
@@ -232,6 +234,7 @@ export function pickWarningTier(left: number, warned: ReadonlySet<number>): numb
 /** The notice message carrying one budget warning. */
 export function stepBudgetMessage(text: string): StepBudgetNotice {
   return {
+    id: randomUUID(),
     role: 'user',
     content: [{ type: 'text', text }],
     source: { kind: STEP_BUDGET_SOURCE_KIND, form: 'notice', summary: '步数预算提醒' },

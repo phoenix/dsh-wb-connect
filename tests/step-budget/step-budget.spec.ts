@@ -8,6 +8,7 @@ import {
   createStepBudgetState,
   evaluateStep,
   pickWarningTier,
+  stepBudgetMessage,
   stepBudgetNoticeText,
   userMessagesInTurn,
   withStepBudget,
@@ -285,6 +286,16 @@ describe('withStepBudget', () => {
     )
     expect(decision.kind).toBe('enter')
     expect(warnings.length).toBe(1)
+  })
+})
+
+describe('stepBudgetMessage', () => {
+  it('gives the notice a message id — a user/message without one fails session validation', () => {
+    const first = stepBudgetMessage('a')
+    const second = stepBudgetMessage('a')
+    expect(typeof first.id).toBe('string')
+    expect(first.id.length).toBeGreaterThan(0)
+    expect(first.id).not.toBe(second.id)
   })
 })
 

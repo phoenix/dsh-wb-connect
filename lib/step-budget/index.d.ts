@@ -75,6 +75,7 @@ interface StepBudgetState {
 }
 /** A notice message this row hands to `agent/pre-step`. */
 interface StepBudgetNotice {
+  readonly id: string;
   readonly role: 'user';
   readonly content: readonly {
     readonly type: 'text';
