@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_STEP_BUDGET,
   DEFAULT_USER_MESSAGE_BONUS,
+  DEFAULT_WRITE_BONUS,
   STEP_BUDGET_SOURCE_KIND,
   WARNING_TIERS,
   budgetForTurn,
@@ -12,6 +13,7 @@ import {
   stepBudgetNoticeText,
   userMessagesInTurn,
   withStepBudget,
+  writeOperationsInTurn,
   type StepBudgetDecision,
   type StepBudgetPayload,
   type StepBudgetSession,
@@ -38,6 +40,14 @@ function humanMessage(turn: number): unknown {
   return { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } }
 }
 
+function writeCall(callId: string, name = 'write'): unknown {
+  return { type: 'tool/call', data: { turn: 1, step: 1, callId, name } }
+}
+
+function writeResult(callId: string, isError = false): unknown {
+  return { type: 'tool/result', data: { turn: 1, step: 1, message: { toolCallId: callId, isError, content: [] } } }
+}
+
 function payload(
   step: number,
   turn = 1,
@@ -62,6 +72,11 @@ describe('budgetForTurn', () => {
 
   it('never goes below the base when the log has no user message', () => {
     expect(budgetForTurn(0)).toBe(100)
+  })
+
+  it('adds 5 for each successful write operation', () => {
+    expect(budgetForTurn(1, 100, 10, 2)).toBe(110)
+    expect(DEFAULT_WRITE_BONUS).toBe(5)
   })
 })
 
@@ -93,6 +108,43 @@ describe('userMessagesInTurn', () => {
 
   it('answers 0 when the turn has no turn/start boundary', () => {
     expect(userMessagesInTurn(sessionWith([humanMessage(1)]), 1)).toBe(0)
+  })
+})
+
+describe('writeOperationsInTurn', () => {
+  it('counts successful write/edit/apply_patch/str_replace_editor calls only', () => {
+    const events = [
+      turnStart(1),
+      writeCall('c1', 'write'), writeResult('c1'),
+      writeCall('c2', 'edit'), writeResult('c2'),
+      writeCall('c3', 'apply_patch'), writeResult('c3'),
+      writeCall('c4', 'str_replace_editor'), writeResult('c4'),
+      writeCall('c5', 'read'), writeResult('c5'),
+      writeCall('c6', 'pwsh'), writeResult('c6'),
+    ]
+    expect(writeOperationsInTurn(sessionWith(events), 1)).toBe(4)
+  })
+
+  it('does not count a failed write (isError true)', () => {
+    const events = [turnStart(1), writeCall('c1'), writeResult('c1', true)]
+    expect(writeOperationsInTurn(sessionWith(events), 1)).toBe(0)
+  })
+
+  it('does not count a write call with no tool/result yet', () => {
+    const events = [turnStart(1), writeCall('c1')]
+    expect(writeOperationsInTurn(sessionWith(events), 1)).toBe(0)
+  })
+
+  it('ignores writes from an earlier turn', () => {
+    const events = [turnStart(1), writeCall('c1'), writeResult('c1'), turnStart(2)]
+    expect(writeOperationsInTurn(sessionWith(events), 2)).toBe(0)
+  })
+
+  it('answers 0 when the log cannot be read', () => {
+    const session: StepBudgetSession = {
+      snapshotEvents: () => { throw new Error('log gone') },
+    }
+    expect(writeOperationsInTurn(session, 1)).toBe(0)
   })
 })
 
@@ -143,6 +195,14 @@ describe('evaluateStep — the 100-step ladder', () => {
     const verdict = evaluateStep(state, payload(101, 1, claimed, session))
     expect(verdict.kind).toBe('warn')
     expect(verdict.tier).toBe(10)
+  })
+
+  it('a successful write operation in the turn extends the budget by 5', () => {
+    const state = createStepBudgetState()
+    const session = sessionWith([turnStart(1), humanMessage(1), writeCall('c1'), writeResult('c1')])
+    // budget = 100 + 1 write * 5 = 105
+    expect(evaluateStep(state, payload(102, 1, [], session)).kind).toBe('warn')
+    expect(evaluateStep(state, payload(106, 1, [], session)).kind).toBe('reject')
   })
 
   it('does not count injected context as a user message', () => {

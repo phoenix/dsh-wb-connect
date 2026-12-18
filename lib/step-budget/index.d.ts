@@ -9,6 +9,14 @@ declare const STEP_BUDGET_SOURCE_KIND = "dsh-step-budget";
 declare const DEFAULT_STEP_BUDGET = 100;
 /** Steps granted per extra human user message in the same turn. */
 declare const DEFAULT_USER_MESSAGE_BONUS = 10;
+/** Steps granted for each successful file write operation in the same turn. */
+declare const DEFAULT_WRITE_BONUS = 5;
+/**
+ * Tool names that count as a file write operation. Only these four write
+ * files; every other tool (read, search, shell) leaves the budget alone —
+ * shell commands are not classified because their effect is unknowable.
+ */
+declare const WRITE_TOOL_NAMES: readonly string[];
 /**
  * Remaining-step thresholds, smallest first. A warning fires the first time
  * `left <= tier` and then never again for that tier.
@@ -22,6 +30,8 @@ interface Config {
   budget?: number;
   /** Extra steps granted for each human user message after the opening one. */
   userMessageBonus?: number;
+  /** Extra steps granted for each successful file write operation. */
+  writeBonus?: number;
 }
 /**
  * Schema mirroring {@link Config}. The exported name is the loader
@@ -108,13 +118,27 @@ declare function userMessagesInTurn(session: StepBudgetSession, turn: number): n
  */
 declare function claimedHumanMessages(messages: readonly StepBudgetMessage[]): number;
 /**
+ * Count the successful file write operations committed in one turn.
+ *
+ * Reads the session log: a `tool/call` names the tool and a matching
+ * `tool/result` records whether it succeeded (`isError !== true`). Only the
+ * four file-write tools in {@link WRITE_TOOL_NAMES} count; a failed write
+ * earns nothing — the point is to reward progress, not attempts.
+ * @param session - the Agent's session.
+ * @param turn - the turn whose operations to count.
+ * @returns how many successful write operations happened this turn.
+ */
+declare function writeOperationsInTurn(session: StepBudgetSession, turn: number): number;
+/**
  * The turn's budget: the base plus the bonus for each extra user message.
  * @param userMessages - every human message seen this turn, opening included.
  * @param base - the base budget.
  * @param bonus - steps per extra message.
+ * @param writeOps - successful file write operations this turn.
+ * @param writeBonus - steps per write operation.
  * @returns the ceiling for this turn.
  */
-declare function budgetForTurn(userMessages: number, base?: number, bonus?: number): number;
+declare function budgetForTurn(userMessages: number, base?: number, bonus?: number, writeOps?: number, writeBonus?: number): number;
 /**
  * The warning text for one tier at the moment it fires.
  * @param tier - the remaining-step threshold that was crossed.
@@ -146,9 +170,10 @@ interface StepBudgetVerdict {
  * @param payload - the pre-step payload.
  * @param base - the base budget.
  * @param bonus - steps per extra user message.
+ * @param writeBonus - steps per successful write operation.
  * @returns the verdict for this step (does not spend a tier by itself).
  */
-declare function evaluateStep(state: StepBudgetState, payload: StepBudgetPayload, base?: number, bonus?: number): StepBudgetVerdict;
+declare function evaluateStep(state: StepBudgetState, payload: StepBudgetPayload, base?: number, bonus?: number, writeBonus?: number): StepBudgetVerdict;
 /**
  * Wrap one `agent/pre-step` waterfall call: call `next()` first, then apply
  * the budget to the resulting decision.
@@ -163,7 +188,7 @@ declare function evaluateStep(state: StepBudgetState, payload: StepBudgetPayload
  */
 declare function withStepBudget(state: StepBudgetState, payload: StepBudgetPayload, next: () => Promise<StepBudgetDecision>, logger: {
   warn(message: string): void;
-}, config?: Pick<Config, 'budget' | 'userMessageBonus'>): Promise<StepBudgetDecision>;
+}, config?: Pick<Config, 'budget' | 'userMessageBonus' | 'writeBonus'>): Promise<StepBudgetDecision>;
 /** Default state for one Agent. */
 declare function createStepBudgetState(): StepBudgetState;
 /**
@@ -173,4 +198,4 @@ declare function createStepBudgetState(): StepBudgetState;
  */
 declare function apply(ctx: Context, config: Config): void;
 //#endregion
-export { Config, ConfigSchema, DEFAULT_STEP_BUDGET, DEFAULT_USER_MESSAGE_BONUS, STEP_BUDGET_SOURCE_KIND, StepBudgetAgent, StepBudgetAgentContext, StepBudgetDecision, StepBudgetMessage, StepBudgetNotice, StepBudgetPayload, StepBudgetSession, StepBudgetState, StepBudgetVerdict, WARNING_TIERS, apply, budgetForTurn, claimedHumanMessages, createStepBudgetState, evaluateStep, name, pickWarningTier, stepBudgetMessage, stepBudgetNoticeText, userMessagesInTurn, withStepBudget };
+export { Config, ConfigSchema, DEFAULT_STEP_BUDGET, DEFAULT_USER_MESSAGE_BONUS, DEFAULT_WRITE_BONUS, STEP_BUDGET_SOURCE_KIND, StepBudgetAgent, StepBudgetAgentContext, StepBudgetDecision, StepBudgetMessage, StepBudgetNotice, StepBudgetPayload, StepBudgetSession, StepBudgetState, StepBudgetVerdict, WARNING_TIERS, WRITE_TOOL_NAMES, apply, budgetForTurn, claimedHumanMessages, createStepBudgetState, evaluateStep, name, pickWarningTier, stepBudgetMessage, stepBudgetNoticeText, userMessagesInTurn, withStepBudget, writeOperationsInTurn };

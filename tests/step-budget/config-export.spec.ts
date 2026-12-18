@@ -36,6 +36,7 @@ describe('step-budget subpath plugin export shape', () => {
       enabled: true,
       budget: 100,
       userMessageBonus: 10,
+      writeBonus: 5,
     })
   })
 })

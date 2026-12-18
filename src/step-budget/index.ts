@@ -13,6 +13,10 @@
  * user message that arrives during a turn besides the opening one raises it
  * by 10: the user speaking is a signal the turn still has work to do. All
  * other inputs (time-context, memory, progress reminders) do not count.
+ * Each successful file write operation (write/edit/apply_patch/
+ * str_replace_editor) raises it by 5: writing means the turn is producing
+ * deliverable work, not idling in investigation. Failed writes earn nothing.
+ * Shell commands are not classified.
  *
  * Warnings arrive by remaining steps only — the opening step is silent, and
  * so is everything above 50 steps. The tiers are 50 / 25 / 10 / 3. At zero
@@ -45,6 +49,16 @@ export const DEFAULT_STEP_BUDGET = 100
 /** Steps granted per extra human user message in the same turn. */
 export const DEFAULT_USER_MESSAGE_BONUS = 10
 
+/** Steps granted for each successful file write operation in the same turn. */
+export const DEFAULT_WRITE_BONUS = 5
+
+/**
+ * Tool names that count as a file write operation. Only these four write
+ * files; every other tool (read, search, shell) leaves the budget alone —
+ * shell commands are not classified because their effect is unknowable.
+ */
+export const WRITE_TOOL_NAMES: readonly string[] = ['write', 'edit', 'apply_patch', 'str_replace_editor']
+
 /**
  * Remaining-step thresholds, smallest first. A warning fires the first time
  * `left <= tier` and then never again for that tier.
@@ -65,6 +79,8 @@ export interface Config {
   budget?: number
   /** Extra steps granted for each human user message after the opening one. */
   userMessageBonus?: number
+  /** Extra steps granted for each successful file write operation. */
+  writeBonus?: number
 }
 
 /**
@@ -75,6 +91,7 @@ export const Config = z.object({
   enabled: z.boolean().default(true).description('是否启用步数上限'),
   budget: z.number().default(DEFAULT_STEP_BUDGET).description('每轮步数上限（基准）'),
   userMessageBonus: z.number().default(DEFAULT_USER_MESSAGE_BONUS).description('本轮内每多一条用户消息增加的步数'),
+  writeBonus: z.number().default(DEFAULT_WRITE_BONUS).description('本轮内每次成功的文件写入增加的步数'),
 }) as unknown as z<Config>
 
 /** Back-compat alias: both names are the same schema object. */
@@ -187,18 +204,79 @@ export function claimedHumanMessages(messages: readonly StepBudgetMessage[]): nu
 }
 
 /**
+ * Count the successful file write operations committed in one turn.
+ *
+ * Reads the session log: a `tool/call` names the tool and a matching
+ * `tool/result` records whether it succeeded (`isError !== true`). Only the
+ * four file-write tools in {@link WRITE_TOOL_NAMES} count; a failed write
+ * earns nothing — the point is to reward progress, not attempts.
+ * @param session - the Agent's session.
+ * @param turn - the turn whose operations to count.
+ * @returns how many successful write operations happened this turn.
+ */
+export function writeOperationsInTurn(session: StepBudgetSession, turn: number): number {
+  let events: readonly unknown[]
+  try {
+    events = session.snapshotEvents() ?? []
+  } catch {
+    return 0
+  }
+  let start = -1
+  for (let index = 0; index < events.length; index += 1) {
+    const raw = events[index]
+    if (typeof raw !== 'object' || raw === null) continue
+    const event = raw as { type?: string; data?: { turn?: unknown } }
+    if (event.type === 'turn/start' && event.data?.turn === turn) start = index
+  }
+  if (start < 0) return 0
+  const writeCalls = new Set<string>()
+  for (let index = start + 1; index < events.length; index += 1) {
+    const raw = events[index]
+    if (typeof raw !== 'object' || raw === null) continue
+    const event = raw as {
+      type?: string
+      data?: { name?: unknown; callId?: unknown; message?: { toolCallId?: unknown; isError?: unknown } }
+    }
+    if (event.type === 'tool/call' && typeof event.data?.name === 'string'
+      && WRITE_TOOL_NAMES.includes(event.data.name) && typeof event.data.callId === 'string') {
+      writeCalls.add(event.data.callId)
+    }
+  }
+  let count = 0
+  for (let index = start + 1; index < events.length; index += 1) {
+    const raw = events[index]
+    if (typeof raw !== 'object' || raw === null) continue
+    const event = raw as {
+      type?: string
+      data?: { message?: { toolCallId?: unknown; isError?: unknown } }
+    }
+    if (event.type !== 'tool/result') continue
+    const id = event.data?.message?.toolCallId
+    if (typeof id !== 'string' || !writeCalls.has(id)) continue
+    if (event.data?.message?.isError === true) continue
+    count += 1
+    writeCalls.delete(id)
+  }
+  return count
+}
+
+/**
  * The turn's budget: the base plus the bonus for each extra user message.
  * @param userMessages - every human message seen this turn, opening included.
  * @param base - the base budget.
  * @param bonus - steps per extra message.
+ * @param writeOps - successful file write operations this turn.
+ * @param writeBonus - steps per write operation.
  * @returns the ceiling for this turn.
  */
 export function budgetForTurn(
   userMessages: number,
   base: number = DEFAULT_STEP_BUDGET,
   bonus: number = DEFAULT_USER_MESSAGE_BONUS,
+  writeOps: number = 0,
+  writeBonus: number = DEFAULT_WRITE_BONUS,
 ): number {
-  return base + Math.max(0, userMessages - 1) * bonus
+  return base + Math.max(0, userMessages - 1) * bonus + Math.max(0, writeOps) * writeBonus
 }
 
 /**
@@ -261,6 +339,7 @@ export interface StepBudgetVerdict {
  * @param payload - the pre-step payload.
  * @param base - the base budget.
  * @param bonus - steps per extra user message.
+ * @param writeBonus - steps per successful write operation.
  * @returns the verdict for this step (does not spend a tier by itself).
  */
 export function evaluateStep(
@@ -268,6 +347,7 @@ export function evaluateStep(
   payload: StepBudgetPayload,
   base: number = DEFAULT_STEP_BUDGET,
   bonus: number = DEFAULT_USER_MESSAGE_BONUS,
+  writeBonus: number = DEFAULT_WRITE_BONUS,
 ): StepBudgetVerdict {
   if (state.turn !== payload.turn) {
     state.turn = payload.turn
@@ -275,7 +355,8 @@ export function evaluateStep(
   }
   const userMessages = userMessagesInTurn(payload.agent.session, payload.turn)
     + claimedHumanMessages(payload.messages)
-  const budget = budgetForTurn(userMessages, base, bonus)
+  const writeOps = writeOperationsInTurn(payload.agent.session, payload.turn)
+  const budget = budgetForTurn(userMessages, base, bonus, writeOps, writeBonus)
   const used = payload.step - 1
   const left = budget - used
   if (left <= 0) return { kind: 'reject' }
@@ -301,7 +382,7 @@ export async function withStepBudget(
   payload: StepBudgetPayload,
   next: () => Promise<StepBudgetDecision>,
   logger: { warn(message: string): void },
-  config: Pick<Config, 'budget' | 'userMessageBonus'> = {},
+  config: Pick<Config, 'budget' | 'userMessageBonus' | 'writeBonus'> = {},
 ): Promise<StepBudgetDecision> {
   const decision = await next()
   if (decision.kind === 'reject') return decision
@@ -311,6 +392,7 @@ export async function withStepBudget(
       payload,
       config.budget ?? DEFAULT_STEP_BUDGET,
       config.userMessageBonus ?? DEFAULT_USER_MESSAGE_BONUS,
+      config.writeBonus ?? DEFAULT_WRITE_BONUS,
     )
     if (verdict.kind === 'reject') return { kind: 'reject' }
     if (verdict.kind === 'warn' && verdict.tier !== undefined && verdict.text !== undefined) {
@@ -345,6 +427,7 @@ export function apply(ctx: Context, config: Config): void {
   const stepConfig = {
     budget: config.budget ?? DEFAULT_STEP_BUDGET,
     userMessageBonus: config.userMessageBonus ?? DEFAULT_USER_MESSAGE_BONUS,
+    writeBonus: config.writeBonus ?? DEFAULT_WRITE_BONUS,
   }
   ctx.on('agent/created', (({ agent }: { agent: StepBudgetAgent }) => {
     const state = createStepBudgetState()
