@@ -10,7 +10,7 @@ declare const DEFAULT_STEP_BUDGET = 100;
 /** Steps granted per extra human user message in the same turn. */
 declare const DEFAULT_USER_MESSAGE_BONUS = 10;
 /** Steps granted for each successful file write operation in the same turn. */
-declare const DEFAULT_WRITE_BONUS = 5;
+declare const DEFAULT_WRITE_BONUS = 3;
 /**
  * Tool names that count as a file write operation. Only these four write
  * files; every other tool (read, search, shell) leaves the budget alone —

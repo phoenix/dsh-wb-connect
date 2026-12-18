@@ -14,7 +14,7 @@
  * by 10: the user speaking is a signal the turn still has work to do. All
  * other inputs (time-context, memory, progress reminders) do not count.
  * Each successful file write operation (write/edit/apply_patch/
- * str_replace_editor) raises it by 5: writing means the turn is producing
+ * str_replace_editor) raises it by 3: writing means the turn is producing
  * deliverable work, not idling in investigation. Failed writes earn nothing.
  * Shell commands are not classified.
  *
@@ -50,7 +50,7 @@ export const DEFAULT_STEP_BUDGET = 100
 export const DEFAULT_USER_MESSAGE_BONUS = 10
 
 /** Steps granted for each successful file write operation in the same turn. */
-export const DEFAULT_WRITE_BONUS = 5
+export const DEFAULT_WRITE_BONUS = 3
 
 /**
  * Tool names that count as a file write operation. Only these four write

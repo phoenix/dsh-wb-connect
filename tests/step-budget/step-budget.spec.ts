@@ -74,9 +74,9 @@ describe('budgetForTurn', () => {
     expect(budgetForTurn(0)).toBe(100)
   })
 
-  it('adds 5 for each successful write operation', () => {
-    expect(budgetForTurn(1, 100, 10, 2)).toBe(110)
-    expect(DEFAULT_WRITE_BONUS).toBe(5)
+  it('adds 3 for each successful write operation', () => {
+    expect(budgetForTurn(1, 100, 10, 2)).toBe(106)
+    expect(DEFAULT_WRITE_BONUS).toBe(3)
   })
 })
 
@@ -197,12 +197,12 @@ describe('evaluateStep — the 100-step ladder', () => {
     expect(verdict.tier).toBe(10)
   })
 
-  it('a successful write operation in the turn extends the budget by 5', () => {
+  it('a successful write operation in the turn extends the budget by 3', () => {
     const state = createStepBudgetState()
     const session = sessionWith([turnStart(1), humanMessage(1), writeCall('c1'), writeResult('c1')])
-    // budget = 100 + 1 write * 5 = 105
+    // budget = 100 + 1 write * 3 = 103
     expect(evaluateStep(state, payload(102, 1, [], session)).kind).toBe('warn')
-    expect(evaluateStep(state, payload(106, 1, [], session)).kind).toBe('reject')
+    expect(evaluateStep(state, payload(104, 1, [], session)).kind).toBe('reject')
   })
 
   it('does not count injected context as a user message', () => {
