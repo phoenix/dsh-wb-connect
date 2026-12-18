@@ -41,12 +41,15 @@
       "types": "./lib/step-budget/index.d.ts",
       "default": "./lib/step-budget/index.js"
     },
+    "./memory/locale/*.json": "./locale/memory/*.json",
+    "./step-budget/locale/*.json": "./locale/step-budget/*.json",
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "locale",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",

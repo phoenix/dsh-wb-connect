@@ -166,7 +166,9 @@ describe('stepBudgetNoticeText', () => {
     expect(stepBudgetNoticeText(50, 50, 100)).toContain('别顺手扩大范围')
     expect(stepBudgetNoticeText(25, 75, 100)).toContain('开始收尾')
     expect(stepBudgetNoticeText(10, 90, 100)).toContain('只做收尾')
-    expect(stepBudgetNoticeText(3, 97, 100)).toBe('【步数预算】只剩 3 步。立即给出最终答复，结束本轮。')
+    expect(stepBudgetNoticeText(3, 97, 100)).toBe(
+      '【步数预算】只剩 3 步。立即给出最终答复，结束本轮；如果觉得当前信息不足以给出可靠结论，就如实说明还缺什么，不要硬凑。',
+    )
   })
 
   it('is written for execution work too, not only for investigation', () => {
@@ -176,6 +178,13 @@ describe('stepBudgetNoticeText', () => {
     expect(all).not.toContain('调查')
     expect(all).not.toContain('证据')
     expect(all).not.toContain('不得再调用工具')
+  })
+
+  it('lets the last tiers admit insufficient information instead of forcing a low-quality answer', () => {
+    for (const tier of [10, 3]) {
+      expect(stepBudgetNoticeText(tier, 100 - tier, 100)).toContain('信息不足')
+      expect(stepBudgetNoticeText(tier, 100 - tier, 100)).toContain('如实说明还缺什么')
+    }
   })
 })
 

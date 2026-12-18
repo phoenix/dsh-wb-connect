@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Step budget",
+    "description": "A per-turn step ceiling: warns as steps run out and blocks the turn once the budget is spent."
+  }
+}

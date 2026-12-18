@@ -42,7 +42,7 @@ function status() {
 /** Copy the checkout over the installed copy, keeping package metadata intact. */
 function apply() {
   if (!existsSync(TARGET)) throw new Error(`installed package not found: ${TARGET}`)
-  for (const entry of ['lib', 'cordis.patch.yml', 'package.json']) {
+  for (const entry of ['lib', 'locale', 'cordis.patch.yml', 'package.json']) {
     const from = join(SOURCE, entry)
     if (!existsSync(from)) throw new Error(`missing build output: ${from}`)
     const to = join(TARGET, entry)
