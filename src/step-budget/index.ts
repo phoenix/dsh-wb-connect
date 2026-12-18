@@ -208,10 +208,10 @@ export function budgetForTurn(
  */
 export function stepBudgetNoticeText(tier: number, used: number, budget: number): string {
   const left = budget - used
-  if (tier === 50) return `【步数预算】已用 ${used}/${budget} 步，还剩 ${left} 步。先看现有证据是否已经能下结论，别漫无边际地继续调查。`
-  if (tier === 25) return `【步数预算】已用 ${used}/${budget} 步，还剩 ${left} 步。停止扩展调查，用已有证据收敛出最终结论。`
-  if (tier === 10) return `【步数预算】已用 ${used}/${budget} 步，还剩 ${left} 步。不得再调用工具，立即输出最终答复。`
-  return `【步数预算】只剩 ${left} 步。立即输出最终结论，结束本轮。`
+  if (tier === 50) return `【步数预算】已用 ${used}/${budget} 步，还剩 ${left} 步。接下来只做完成当前任务必需的事，别顺手扩大范围。`
+  if (tier === 25) return `【步数预算】已用 ${used}/${budget} 步，还剩 ${left} 步。开始收尾：不再开始新的工作，把手上的事做完。`
+  if (tier === 10) return `【步数预算】已用 ${used}/${budget} 步，还剩 ${left} 步。只做收尾必需的最后几步，然后立即给出最终答复。`
+  return `【步数预算】只剩 ${left} 步。立即给出最终答复，结束本轮。`
 }
 
 /**

@@ -163,9 +163,19 @@ describe('stepBudgetNoticeText', () => {
   it('fills the three numbers and matches each tier tone', () => {
     expect(stepBudgetNoticeText(50, 50, 100)).toContain('已用 50/100 步')
     expect(stepBudgetNoticeText(50, 50, 100)).toContain('还剩 50 步')
-    expect(stepBudgetNoticeText(25, 75, 100)).toContain('停止扩展调查')
-    expect(stepBudgetNoticeText(10, 90, 100)).toContain('不得再调用工具')
-    expect(stepBudgetNoticeText(3, 97, 100)).toBe('【步数预算】只剩 3 步。立即输出最终结论，结束本轮。')
+    expect(stepBudgetNoticeText(50, 50, 100)).toContain('别顺手扩大范围')
+    expect(stepBudgetNoticeText(25, 75, 100)).toContain('开始收尾')
+    expect(stepBudgetNoticeText(10, 90, 100)).toContain('只做收尾')
+    expect(stepBudgetNoticeText(3, 97, 100)).toBe('【步数预算】只剩 3 步。立即给出最终答复，结束本轮。')
+  })
+
+  it('is written for execution work too, not only for investigation', () => {
+    // A turn is often implementation, not research: the text must not tell a
+    // model that is halfway through writing code to "stop investigating".
+    const all = [50, 25, 10, 3].map(tier => stepBudgetNoticeText(tier, 100 - tier, 100)).join('\n')
+    expect(all).not.toContain('调查')
+    expect(all).not.toContain('证据')
+    expect(all).not.toContain('不得再调用工具')
   })
 })
 
